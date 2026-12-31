@@ -6,6 +6,7 @@ import {
   subscribeProfilePhoto,
   DEFAULT_PHOTO_PATHS,
 } from '../utils/photoManager';
+import { usePortfolioContent } from '../context/PortfolioContentContext';
 
 interface NavbarProps {
   activeSection: string;
@@ -33,9 +34,10 @@ export const Navbar: React.FC<NavbarProps> = ({
   onNavigateAboutMe,
   onNavigateAdmin,
 }) => {
+  const { profile } = usePortfolioContent();
   const [menuOpen, setMenuOpen] = useState(false);
   const [photoUrl, setPhotoUrl] = useState<string | null>(
-    () => getStoredProfilePhoto() || DEFAULT_PHOTO_PATHS[0]
+    () => profile.photoUrl || getStoredProfilePhoto() || DEFAULT_PHOTO_PATHS[0]
   );
   const [photoError, setPhotoError] = useState(false);
 
@@ -44,14 +46,17 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   useEffect(() => {
     const unsubscribe = subscribeProfilePhoto((newUrl) => {
-      if (newUrl) {
-        setPhotoUrl(newUrl);
-        setPhotoError(false);
-      }
+      setPhotoUrl(profile.photoUrl || newUrl || DEFAULT_PHOTO_PATHS[0]);
+      setPhotoError(false);
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [profile.photoUrl]);
+
+  useEffect(() => {
+    setPhotoUrl(profile.photoUrl || getStoredProfilePhoto() || DEFAULT_PHOTO_PATHS[0]);
+    setPhotoError(false);
+  }, [profile.photoUrl]);
 
   const handleAvatarClick = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -121,11 +126,11 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Name + Subtitle */}
             <div className="flex flex-col">
               <span className="font-display font-extrabold text-sm sm:text-base text-slate-900 tracking-tight group-hover:text-blue-600 transition-colors">
-                Shishir Pokhrel
+                {profile.name}
               </span>
               <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
                 <span className="w-2 h-2 rounded-full bg-amber-400 inline-block shrink-0" />
-                <span>Class 11 • Computer Science</span>
+                <span>{profile.headline || 'Class 11 • Computer Science'}</span>
               </div>
             </div>
           </div>

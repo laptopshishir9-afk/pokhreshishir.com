@@ -1,10 +1,28 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { Code, BookOpen, Sparkles, CheckCircle2 } from 'lucide-react';
+import { Code } from 'lucide-react';
 import { SKILLS_CATEGORIZED } from '../data/portfolioData';
+import { usePortfolioContent } from '../context/PortfolioContentContext';
 
 export const SkillsSection: React.FC = () => {
-  const categories = [
+  const { skills } = usePortfolioContent();
+  const hasSavedSkills = skills.length > 0;
+
+  const grouped = hasSavedSkills
+    ? {
+        basic: skills.filter((s) => s.category === 'basic'),
+        learning: skills.filter((s) => s.category === 'learning'),
+        creative: skills.filter((s) => s.category === 'creative'),
+        tools: skills.filter((s) => s.category === 'tools'),
+      }
+    : {
+        basic: SKILLS_CATEGORIZED.basic,
+        learning: SKILLS_CATEGORIZED.learning,
+        creative: SKILLS_CATEGORIZED.creative,
+        tools: [] as Array<{ name: string; id?: string }>,
+      };
+
+  const baseCategories = [
     {
       id: 'basic',
       title: 'Basic Knowledge',
@@ -14,7 +32,7 @@ export const SkillsSection: React.FC = () => {
       badgeStyle: 'bg-sky-100 text-blue-900 border-sky-300',
       dotColor: 'bg-blue-600',
       description: 'Understood syntax, conditional statements, basic data structures, and procedural flow.',
-      items: SKILLS_CATEGORIZED.basic,
+      items: grouped.basic,
     },
     {
       id: 'learning',
@@ -25,7 +43,7 @@ export const SkillsSection: React.FC = () => {
       badgeStyle: 'bg-amber-100 text-amber-950 border-amber-300 font-extrabold',
       dotColor: 'bg-amber-500',
       description: 'Writing code every day, following tutorials, and building responsive web layouts.',
-      items: SKILLS_CATEGORIZED.learning,
+      items: grouped.learning,
     },
     {
       id: 'creative',
@@ -36,9 +54,27 @@ export const SkillsSection: React.FC = () => {
       badgeStyle: 'bg-blue-100 text-blue-950 border-blue-300',
       dotColor: 'bg-blue-800',
       description: 'Designing website interfaces and video editing with motion pacing and visual transitions.',
-      items: SKILLS_CATEGORIZED.creative,
+      items: grouped.creative,
     },
   ];
+
+  const categories =
+    grouped.tools.length > 0
+      ? [
+          ...baseCategories,
+          {
+            id: 'tools',
+            title: 'Tools & Platforms',
+            subtitle: 'Everyday workflow tools',
+            badge: 'Workflow',
+            cardStyle: 'bg-sky-50/60 border-sky-200 hover:border-amber-300',
+            badgeStyle: 'bg-sky-100 text-blue-900 border-sky-300',
+            dotColor: 'bg-sky-600',
+            description: 'Software, editors, and utilities used to study, design, and ship projects.',
+            items: grouped.tools,
+          },
+        ]
+      : baseCategories;
 
   return (
     <section id="skills" className="py-20 relative bg-white border-t border-sky-200">
@@ -58,8 +94,8 @@ export const SkillsSection: React.FC = () => {
           </p>
         </div>
 
-        {/* 3 Categories Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        {/* Categories Grid */}
+        <div className={`grid grid-cols-1 ${categories.length === 4 ? 'md:grid-cols-2 lg:grid-cols-4' : 'md:grid-cols-3'} gap-6`}>
           {categories.map((cat, idx) => (
             <motion.div
               key={cat.id}
@@ -75,7 +111,7 @@ export const SkillsSection: React.FC = () => {
                     {cat.badge}
                   </span>
                   <span className="text-xs text-blue-900 font-bold">
-                    {cat.items.length} Skills
+                    {cat.items.length} {cat.items.length === 1 ? 'Skill' : 'Skills'}
                   </span>
                 </div>
 
@@ -94,7 +130,7 @@ export const SkillsSection: React.FC = () => {
                 <div className="flex flex-wrap gap-2">
                   {cat.items.map((skill) => (
                     <div
-                      key={skill.name}
+                      key={'id' in skill && skill.id ? skill.id : skill.name}
                       className="px-3.5 py-2 rounded-xl bg-white border border-sky-200 shadow-2xs flex items-center gap-2"
                     >
                       <span className={`w-2 h-2 rounded-full ${cat.dotColor}`} />
@@ -117,3 +153,4 @@ export const SkillsSection: React.FC = () => {
     </section>
   );
 };
+

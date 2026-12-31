@@ -1,12 +1,21 @@
 import React from 'react';
 import { ArrowUp, MapPin, Lock } from 'lucide-react';
 import { PERSONAL_INFO } from '../data/portfolioData';
+import { usePortfolioContent } from '../context/PortfolioContentContext';
 
 interface FooterProps {
   onNavigateAdmin?: () => void;
 }
 
 export const Footer: React.FC<FooterProps> = ({ onNavigateAdmin }) => {
+  const { profile, siteContent } = usePortfolioContent();
+  const displayName = profile.name || PERSONAL_INFO.name;
+  const displayHeadline =
+    profile.headline || 'Class 11 Computer Science Student • Aspiring Software Engineer';
+  const displayLocation = profile.location || PERSONAL_INFO.location;
+  const displaySchool =
+    siteContent.schoolName || 'Everest English Boarding Secondary School';
+
   const scrollToTop = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -30,16 +39,16 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateAdmin }) => {
           <div className="flex flex-col items-center md:items-start text-center md:text-left">
             <div className="flex items-center gap-2">
               <span className="font-display font-bold text-xl tracking-tight text-white">
-                Shishir Pokhrel
+                {displayName}
               </span>
               <span className="w-2 h-2 rounded-full bg-amber-400" />
             </div>
             <span className="text-xs text-sky-300 font-medium mt-0.5">
-              Class 11 Computer Science Student • Aspiring Software Engineer
+              {displayHeadline}
             </span>
             <p className="text-xs text-blue-200/80 mt-2 flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-amber-400" />
-              Rupandehi, Butwal-13, Jitgadhi, Nepal
+              {displayLocation}
             </p>
           </div>
 
@@ -69,7 +78,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateAdmin }) => {
         {/* Bottom Bar: Copyright & Small Learning Building Option redirecting to Seat Admin at the very last */}
         <div className="pt-8 flex flex-col sm:flex-row items-center justify-between text-xs text-blue-200/70 gap-3 text-center sm:text-left">
           <span>
-            © {new Date().getFullYear()} Shishir Pokhrel. Everest English Boarding Secondary School.
+            © {new Date().getFullYear()} {displayName}. {displaySchool}.
           </span>
 
           <div className="flex items-center gap-2.5 text-[11px]">

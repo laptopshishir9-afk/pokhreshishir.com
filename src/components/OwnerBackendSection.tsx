@@ -1,9 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Lock,
-  Unlock,
-  KeyRound,
   ShieldCheck,
   UserCheck,
   Trash2,
@@ -12,34 +10,26 @@ import {
   Reply,
   Download,
   AlertCircle,
-  Eye,
-  EyeOff,
   Camera,
   LogOut,
-  Sparkles,
   School,
-  ExternalLink,
   RefreshCw,
   ArrowLeft,
-  Mail,
+  Copy,
+  Check,
+  KeyRound,
+  ClipboardList,
 } from 'lucide-react';
 import {
   VisitorMessage,
-  getVisitorMessages,
-  deleteVisitorMessage,
+  subscribeAdminVisitorMessages,
   toggleMessageRead,
-  clearAllMessages,
-  subscribeVisitorMessages,
-  checkIsAuthenticated,
-  hasAdminPasswordSet,
-  setupFirstTimeSecretPassword,
-  loginSingleSeat,
-  logoutSingleSeat,
-  updateSecretPassword,
-  isDeviceBlocked,
+  deleteVisitorMessage,
+  formatMessageTimestamp,
 } from '../utils/messagesManager';
 import {
   saveStoredProfilePhoto,
+  removeStoredProfilePhoto,
   getStoredProfilePhoto,
   getStoredSchoolLogo,
   saveStoredSchoolLogo,
@@ -49,189 +39,456 @@ import {
   DEFAULT_PHOTO_PATHS,
   downloadDataUrlFile,
   compressImage,
+  retryMediaFetch,
 } from '../utils/photoManager';
+import {
+  subscribeAdminAuth,
+  signInWithGoogle,
+  signOutAdmin,
+  checkUserIsAdmin,
+  type AdminAuthState,
+} from '../utils/authService';
+import { auth, configuredProjectId } from '../firebase';
+import { COLLECTIONS } from '../utils/portfolioFirestore';
+import { CollectionManager } from './admin/CollectionManager';
+import { OrdersManager } from './admin/OrdersManager';
+import {
+  AboutSectionEditor,
+  ContactSectionEditor,
+  FooterSectionEditor,
+  FutureGoalEditor,
+  HeroSectionEditor,
+  ProfileSettingsEditor,
+} from './admin/SectionForms';
 
 interface OwnerBackendSectionProps {
   onBackToHome?: () => void;
 }
 
 export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBackToHome }) => {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
-  const [hasPassword, setHasPassword] = useState<boolean>(false);
+  const [authState, setAuthState] = useState<AdminAuthState>({
+    status: 'loading',
+    user: null,
+    isAdmin: false,
+    error: null,
+  });
+  const [authActionLoading, setAuthActionLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [copiedUid, setCopiedUid] = useState(false);
+  const mountedRef = useRef(true);
+  const reverifyVersionRef = useRef(0);
 
-  // Authentication inputs
-  const [emailInput, setEmailInput] = useState('laptopshishir9@gmail.com');
-  const [passwordInput, setPasswordInput] = useState('');
-  const [newSetupPassword, setNewSetupPassword] = useState('');
-  const [confirmSetupPassword, setConfirmSetupPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [loginError, setLoginError] = useState<string | null>(null);
-
-  // Messages state
+  // Admin messages state (only subscribed once Firestore confirms admin access)
   const [messages, setMessages] = useState<VisitorMessage[]>([]);
-  const [activeTab, setActiveTab] = useState<'messages' | 'customization'>('messages');
-
-  // Change password inside dashboard
-  const [currentPass, setCurrentPass] = useState('');
-  const [updatedPass, setUpdatedPass] = useState('');
-  const [confirmUpdatedPass, setConfirmUpdatedPass] = useState('');
-  const [passwordChangeMsg, setPasswordChangeMsg] = useState<{ text: string; isError: boolean } | null>(null);
+  const [isMessagesLoading, setIsMessagesLoading] = useState(false);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [messagesRetryKey, setMessagesRetryKey] = useState(0);
+  const [pendingMessageIds, setPendingMessageIds] = useState<Record<string, 'toggle' | 'delete'>>({});
+  const pendingMessageIdsRef = useRef<Set<string>>(new Set());
+  const [activeTab, setActiveTab] = useState<
+    | 'messages'
+    | 'orders'
+    | 'customization'
+    | 'profile'
+    | 'hero'
+    | 'about'
+    | 'education'
+    | 'skills'
+    | 'hobbies'
+    | 'projects'
+    | 'certificates'
+    | 'social_links'
+    | 'services'
+    | 'future_goals'
+    | 'contact'
+    | 'footer'
+  >('messages');
 
   // Media previews inside admin
   const [ownerPhoto, setOwnerPhoto] = useState<string | null>(null);
   const [schoolLogo, setSchoolLogo] = useState<string | null>(null);
-  const [photoSavedSuccess, setPhotoSavedSuccess] = useState(false);
-  const [logoSavedSuccess, setLogoSavedSuccess] = useState(false);
+  const [photoFeedback, setPhotoFeedback] = useState<{ text: string; isError: boolean } | null>(null);
+  const [logoFeedback, setLogoFeedback] = useState<{ text: string; isError: boolean } | null>(null);
   const [isPhotoSyncing, setIsPhotoSyncing] = useState(false);
   const [isLogoSyncing, setIsLogoSyncing] = useState(false);
+  const [photoAction, setPhotoAction] = useState<'upload' | 'remove' | null>(null);
+  const [logoAction, setLogoAction] = useState<'upload' | 'remove' | null>(null);
+  const photoBusyRef = useRef(false);
+  const logoBusyRef = useRef(false);
+  const authOpIdRef = useRef(0);
+  const activeAuthOpRef = useRef<number | null>(null);
+  const signOutBusyRef = useRef(false);
 
+  // Subscribe to real Firebase Auth state + Firestore admin check
   useEffect(() => {
-    setIsAuthenticated(checkIsAuthenticated());
-    setHasPassword(hasAdminPasswordSet());
-    setMessages(getVisitorMessages());
+    mountedRef.current = true;
+    const unsubscribeAuth = subscribeAdminAuth((nextState) => {
+      reverifyVersionRef.current++;
+      setAuthState(nextState);
+      setAuthError(nextState.error || null);
+    });
+    return () => {
+      mountedRef.current = false;
+      reverifyVersionRef.current++;
+      unsubscribeAuth();
+    };
+  }, []);
+
+  // Subscribe to public media preview
+  useEffect(() => {
     setOwnerPhoto(getStoredProfilePhoto() || DEFAULT_PHOTO_PATHS[0]);
     setSchoolLogo(getStoredSchoolLogo());
 
-    const unsubMessages = subscribeVisitorMessages((updated) => {
-      setMessages(updated);
-    });
-
     const unsubPhoto = subscribeProfilePhoto((newPhoto) => {
-      if (newPhoto) setOwnerPhoto(newPhoto);
+      setOwnerPhoto(newPhoto || DEFAULT_PHOTO_PATHS[0]);
     });
-
     const unsubLogo = subscribeSchoolLogo((newLogo) => {
       setSchoolLogo(newLogo);
     });
 
     return () => {
-      unsubMessages();
       unsubPhoto();
       unsubLogo();
     };
   }, []);
 
-  // 1. Initial Setup: Create Secret Password (User created, not pre-baked)
-  const handleCreateSecretPassword = (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginError(null);
-
-    if (newSetupPassword.length < 3) {
-      setLoginError('Your secret password must be at least 3 characters long.');
-      return;
-    }
-    if (newSetupPassword !== confirmSetupPassword) {
-      setLoginError('Passwords do not match. Please re-enter.');
+  // Subscribe to visitor messages ONLY after verified admin authorization
+  useEffect(() => {
+    if (authState.status !== 'authorized_admin') {
+      setMessages([]);
+      setIsMessagesLoading(false);
+      setMessagesError(null);
       return;
     }
 
-    const success = setupFirstTimeSecretPassword(newSetupPassword);
-    if (success) {
-      setHasPassword(true);
-      setIsAuthenticated(true);
-      setNewSetupPassword('');
-      setConfirmSetupPassword('');
-      setMessages(getVisitorMessages());
-    } else {
-      setLoginError('Failed to save secret password. Please try again.');
+    setIsMessagesLoading(true);
+    setMessagesError(null);
+    void retryMediaFetch();
+
+    const unsubscribe = subscribeAdminVisitorMessages(
+      (updated) => {
+        if (!mountedRef.current) return;
+        setMessages(updated);
+        setIsMessagesLoading(false);
+        setMessagesError(null);
+      },
+      (err) => {
+        if (!mountedRef.current) return;
+        setIsMessagesLoading(false);
+        setMessagesError(err.message || 'Unable to load visitor messages from Firestore.');
+      }
+    );
+
+    return unsubscribe;
+  }, [authState.status, messagesRetryKey]);
+
+  const beginAuthOp = (): number | null => {
+    if (activeAuthOpRef.current !== null || signOutBusyRef.current) return null;
+    const opId = ++authOpIdRef.current;
+    activeAuthOpRef.current = opId;
+    return opId;
+  };
+
+  const endAuthOp = (opId: number) => {
+    if (activeAuthOpRef.current === opId) {
+      activeAuthOpRef.current = null;
+      if (mountedRef.current) {
+        setAuthActionLoading(false);
+      }
     }
   };
 
-  // 2. Unlock Seat with the Secret Password
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginError(null);
-    const res = loginSingleSeat(emailInput, passwordInput);
-    if (res.success) {
-      setIsAuthenticated(true);
-      setPasswordInput('');
-      setMessages(getVisitorMessages());
-    } else {
-      setLoginError(res.error || 'Incorrect secret credentials.');
+  const handleGoogleSignIn = async () => {
+    const opId = beginAuthOp();
+    if (opId === null) return;
+    setAuthError(null);
+    setAuthActionLoading(true);
+    try {
+      const res = await signInWithGoogle();
+      if (mountedRef.current && activeAuthOpRef.current === opId && !res.success) {
+        setAuthError(res.error || 'Google Sign-in failed.');
+      }
+    } finally {
+      endAuthOp(opId);
     }
   };
 
-  // 3. Logout
-  const handleLogout = () => {
-    logoutSingleSeat();
-    setIsAuthenticated(false);
-    setPasswordInput('');
-    setLoginError(null);
+  const handleReverifyAdmin = async () => {
+    const targetUser = authState.user;
+    if (!targetUser) return;
+    const opId = beginAuthOp();
+    if (opId === null) return;
+
+    const targetUid = targetUser.uid;
+    const requestVersion = ++reverifyVersionRef.current;
+    const isStale = () =>
+      !mountedRef.current ||
+      requestVersion !== reverifyVersionRef.current ||
+      activeAuthOpRef.current !== opId ||
+      auth?.currentUser?.uid !== targetUid;
+
+    setAuthError(null);
+    setAuthActionLoading(true);
+    try {
+      await targetUser.reload();
+      if (isStale()) return;
+
+      const refreshedUser = auth?.currentUser;
+      if (!refreshedUser || refreshedUser.uid !== targetUid) return;
+
+      await refreshedUser.getIdToken(true);
+      if (isStale()) return;
+
+      const isAdmin = await checkUserIsAdmin(refreshedUser);
+      if (isStale()) return;
+
+      setAuthState((prev) => ({
+        ...prev,
+        user: refreshedUser,
+        isAdmin,
+        status: isAdmin ? 'authorized_admin' : 'pending_admin',
+      }));
+    } catch {
+      if (isStale()) return;
+      setAuthError('Failed to refresh authentication state. Please sign in again.');
+      setAuthState((prev) => ({
+        ...prev,
+        isAdmin: false,
+        status: 'pending_admin',
+      }));
+    } finally {
+      endAuthOp(opId);
+    }
   };
 
-  // 4. Update Password inside Admin
-  const handleChangePassword = (e: React.FormEvent) => {
-    e.preventDefault();
-    setPasswordChangeMsg(null);
-
-    if (updatedPass !== confirmUpdatedPass) {
-      setPasswordChangeMsg({ text: 'New passwords do not match.', isError: true });
-      return;
-    }
-
-    const res = updateSecretPassword(currentPass, updatedPass);
-    if (res.success) {
-      setPasswordChangeMsg({ text: 'Secret password updated successfully!', isError: false });
-      setCurrentPass('');
-      setUpdatedPass('');
-      setConfirmUpdatedPass('');
-      setTimeout(() => setPasswordChangeMsg(null), 4000);
-    } else {
-      setPasswordChangeMsg({ text: res.error || 'Failed to update password.', isError: true });
+  const handleSignOut = async () => {
+    if (signOutBusyRef.current) return;
+    signOutBusyRef.current = true;
+    reverifyVersionRef.current++;
+    const signOutOpId = ++authOpIdRef.current;
+    activeAuthOpRef.current = signOutOpId;
+    setAuthError(null);
+    setAuthActionLoading(true);
+    try {
+      await signOutAdmin();
+      if (mountedRef.current && activeAuthOpRef.current === signOutOpId) {
+        setMessages([]);
+        setIsMessagesLoading(false);
+      }
+    } catch {
+      if (mountedRef.current && activeAuthOpRef.current === signOutOpId) {
+        setAuthError('Failed to sign out. Please try again.');
+      }
+    } finally {
+      signOutBusyRef.current = false;
+      endAuthOp(signOutOpId);
     }
   };
 
-  // 5. School Logo Upload (Only Shishir in this seat)
+  const handleCopyUid = async () => {
+    if (!authState.user?.uid) return;
+    try {
+      await navigator.clipboard.writeText(authState.user.uid);
+      setCopiedUid(true);
+      setTimeout(() => setCopiedUid(false), 2500);
+    } catch {
+      // Clipboard API unavailable in some contexts
+    }
+  };
+
   const handleSchoolLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      try {
-        setIsLogoSyncing(true);
-        const compressed = await compressImage(file, 450, 450, 0.9);
-        await saveStoredSchoolLogo(compressed);
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || logoBusyRef.current) return;
+
+    logoBusyRef.current = true;
+    setLogoFeedback(null);
+    setIsLogoSyncing(true);
+    setLogoAction('upload');
+    try {
+      const compressed = await compressImage(file, 450, 450, 0.85);
+      const result = await saveStoredSchoolLogo(compressed);
+      if (!mountedRef.current) return;
+      if (result.success) {
         setSchoolLogo(compressed);
+        setLogoFeedback({
+          text: 'College logo saved to Firestore and synced across devices.',
+          isError: false,
+        });
+      } else {
+        setLogoFeedback({
+          text: result.error || 'Failed to save college logo to Firestore.',
+          isError: true,
+        });
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setLogoFeedback({
+        text: err instanceof Error ? err.message : 'Failed to process logo file.',
+        isError: true,
+      });
+    } finally {
+      logoBusyRef.current = false;
+      if (mountedRef.current) {
         setIsLogoSyncing(false);
-        setLogoSavedSuccess(true);
-        setTimeout(() => setLogoSavedSuccess(false), 5000);
-      } catch (err) {
-        setIsLogoSyncing(false);
-        console.error('Error compressing school logo', err);
+        setLogoAction(null);
       }
     }
   };
 
   const handleRemoveSchoolLogo = async () => {
-    await removeStoredSchoolLogo();
-    setSchoolLogo(null);
-    setLogoSavedSuccess(true);
-    setTimeout(() => setLogoSavedSuccess(false), 3500);
-  };
+    if (logoBusyRef.current) return;
 
-  // 6. Owner Photo Upload (Only Shishir in this seat)
-  const handleOwnerPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      try {
-        setIsPhotoSyncing(true);
-        const compressed = await compressImage(file, 800, 800, 0.85);
-        await saveStoredProfilePhoto(compressed);
-        setOwnerPhoto(compressed);
-        setIsPhotoSyncing(false);
-        setPhotoSavedSuccess(true);
-        setTimeout(() => setPhotoSavedSuccess(false), 5000);
-      } catch (err) {
-        setIsPhotoSyncing(false);
-        console.error('Error compressing profile photo', err);
+    logoBusyRef.current = true;
+    setLogoFeedback(null);
+    setIsLogoSyncing(true);
+    setLogoAction('remove');
+    try {
+      const result = await removeStoredSchoolLogo();
+      if (!mountedRef.current) return;
+      if (result.success) {
+        setSchoolLogo(null);
+        setLogoFeedback({ text: 'College logo removed from Firestore.', isError: false });
+      } else {
+        setLogoFeedback({
+          text: result.error || 'Failed to remove college logo.',
+          isError: true,
+        });
+      }
+    } finally {
+      logoBusyRef.current = false;
+      if (mountedRef.current) {
+        setIsLogoSyncing(false);
+        setLogoAction(null);
       }
     }
   };
 
-  // 7. Export Messages to JSON
+  const handleOwnerPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || photoBusyRef.current) return;
+
+    photoBusyRef.current = true;
+    setPhotoFeedback(null);
+    setIsPhotoSyncing(true);
+    setPhotoAction('upload');
+    try {
+      const compressed = await compressImage(file, 650, 650, 0.8);
+      const result = await saveStoredProfilePhoto(compressed);
+      if (!mountedRef.current) return;
+      if (result.success) {
+        setOwnerPhoto(compressed);
+        setPhotoFeedback({
+          text: 'Profile photo saved to Firestore and updated across devices.',
+          isError: false,
+        });
+      } else {
+        setPhotoFeedback({
+          text: result.error || 'Failed to save profile photo to Firestore.',
+          isError: true,
+        });
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setPhotoFeedback({
+        text: err instanceof Error ? err.message : 'Failed to process photo file.',
+        isError: true,
+      });
+    } finally {
+      photoBusyRef.current = false;
+      if (mountedRef.current) {
+        setIsPhotoSyncing(false);
+        setPhotoAction(null);
+      }
+    }
+  };
+
+  const handleRemoveOwnerPhoto = async () => {
+    if (photoBusyRef.current) return;
+
+    photoBusyRef.current = true;
+    setPhotoFeedback(null);
+    setIsPhotoSyncing(true);
+    setPhotoAction('remove');
+    try {
+      const result = await removeStoredProfilePhoto();
+      if (!mountedRef.current) return;
+      if (result.success) {
+        setOwnerPhoto(DEFAULT_PHOTO_PATHS[0]);
+        setPhotoFeedback({ text: 'Custom cloud photo cleared. Default asset restored.', isError: false });
+      } else {
+        setPhotoFeedback({ text: result.error || 'Failed to clear photo.', isError: true });
+      }
+    } finally {
+      photoBusyRef.current = false;
+      if (mountedRef.current) {
+        setIsPhotoSyncing(false);
+        setPhotoAction(null);
+      }
+    }
+  };
+
+  const handleToggleRead = async (msg: VisitorMessage) => {
+    if (pendingMessageIdsRef.current.has(msg.id)) return;
+    pendingMessageIdsRef.current.add(msg.id);
+    setPendingMessageIds((prev) => ({ ...prev, [msg.id]: 'toggle' }));
+    setMessagesError(null);
+    try {
+      await toggleMessageRead(msg.id, !msg.read);
+    } catch (err) {
+      if (mountedRef.current) {
+        setMessagesError(err instanceof Error ? err.message : 'Failed to update message status.');
+      }
+    } finally {
+      pendingMessageIdsRef.current.delete(msg.id);
+      if (mountedRef.current) {
+        setPendingMessageIds((prev) => {
+          const next = { ...prev };
+          delete next[msg.id];
+          return next;
+        });
+      }
+    }
+  };
+
+  const handleDeleteMessage = async (messageId: string) => {
+    if (pendingMessageIdsRef.current.has(messageId)) return;
+    pendingMessageIdsRef.current.add(messageId);
+    setPendingMessageIds((prev) => ({ ...prev, [messageId]: 'delete' }));
+    setMessagesError(null);
+    try {
+      await deleteVisitorMessage(messageId);
+    } catch (err) {
+      if (mountedRef.current) {
+        setMessagesError(err instanceof Error ? err.message : 'Failed to delete message.');
+      }
+    } finally {
+      pendingMessageIdsRef.current.delete(messageId);
+      if (mountedRef.current) {
+        setPendingMessageIds((prev) => {
+          const next = { ...prev };
+          delete next[messageId];
+          return next;
+        });
+      }
+    }
+  };
+
+  const handleRetryMessages = () => {
+    setMessagesError(null);
+    setMessagesRetryKey((prev) => prev + 1);
+  };
+
   const handleExportJSON = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(messages, null, 2));
+    const dataStr =
+      'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(messages, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `shishir_visitor_messages_${new Date().toISOString().slice(0, 10)}.json`);
+    downloadAnchor.setAttribute(
+      'download',
+      `shishir_visitor_messages_${new Date().toISOString().slice(0, 10)}.json`
+    );
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
@@ -240,13 +497,15 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
   const unreadCount = messages.filter((m) => !m.read).length;
 
   return (
-    <div id="backend" className="min-h-screen bg-slate-950 text-slate-100 relative overflow-hidden pt-24 pb-20 border-t-4 border-amber-400">
+    <div
+      id="backend"
+      className="min-h-screen bg-slate-950 text-slate-100 relative overflow-hidden pt-24 pb-20 border-t-4 border-amber-400"
+    >
       {/* Subtle backdrop ambient glows */}
       <div className="absolute top-0 right-1/4 w-96 h-96 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-0 left-1/4 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
 
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
-        
         {/* Top Back to Portfolio Navigation Bar */}
         <div className="flex items-center justify-between mb-8 pb-4 border-b border-slate-800">
           <button
@@ -255,12 +514,12 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-sky-300 hover:text-white border border-slate-700 text-xs font-bold transition-all shadow-xs cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4 text-amber-400" />
-            <span>← Back to Public Portfolio</span>
+            <span>Back to Public Portfolio</span>
           </button>
 
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-blue-950 border border-blue-800 text-sky-300 text-xs font-bold">
             <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-            <span>Single Seat Owner Portal</span>
+            <span>Firebase Admin Portal</span>
           </div>
         </div>
 
@@ -268,141 +527,227 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
         <div className="text-center max-w-3xl mx-auto mb-10">
           <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-blue-950 border border-blue-800 text-sky-300 text-xs font-bold uppercase tracking-wider mb-3 shadow-inner">
             <ShieldCheck className="w-4 h-4 text-amber-400" />
-            <span>Owner Portal • Dedicated Login & Seat Admin</span>
+            <span>Owner Portal • Google Authentication & Firestore Rules</span>
           </div>
 
           <h2 className="font-display text-3xl sm:text-4xl font-black text-white tracking-tight">
             Direct Visitor Messages & Seat Admin
           </h2>
           <p className="text-slate-400 text-sm sm:text-base mt-2">
-            Protected private single seat for Shishir Pokhrel. Messages submitted through the contact form are stored here and only accessible with your personal secret password.
+            Protected with Firebase Google Sign-in and server-enforced Firestore Security Rules on the Spark (free) plan.
           </p>
         </div>
 
         {/* MAIN CONTAINER */}
         <div className="max-w-4xl mx-auto">
           <AnimatePresence mode="wait">
-            {!isAuthenticated ? (
-              /* =========================================================================
-                  STATE A: NOT AUTHENTICATED
-                  Case 1: User has not created their secret password yet -> Setup Form
-                  Case 2: User has created their password -> Password Login Form
-                 ========================================================================= */
+            {authState.status === 'loading' ? (
               <motion.div
-                key="login-or-setup-view"
+                key="loading-view"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="rounded-3xl bg-slate-800/90 border border-slate-700 p-10 text-center"
+              >
+                <RefreshCw className="w-8 h-8 text-amber-400 animate-spin mx-auto mb-3" />
+                <p className="text-sm text-slate-300 font-semibold">
+                  Verifying Firebase Authentication session...
+                </p>
+              </motion.div>
+            ) : authState.status === 'unconfigured' ? (
+              /* STATE 1: .env.local Firebase Web App config has not been supplied yet */
+              <motion.div
+                key="unconfigured-view"
+                initial={{ opacity: 0, scale: 0.98 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.98 }}
+                className="rounded-3xl bg-slate-800/90 border border-amber-500/40 p-6 sm:p-10 shadow-2xl space-y-5"
+              >
+                <div className="flex items-center gap-3 pb-4 border-b border-slate-700">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-400/10 border border-amber-400/30 flex items-center justify-center text-amber-400 shrink-0">
+                    <KeyRound className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-lg text-white">
+                      Firebase Web App Configuration Required
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Target project: <code className="text-amber-300">{configuredProjectId}</code> (Spark plan)
+                    </p>
+                  </div>
+                </div>
+
+                <p className="text-sm text-slate-300 leading-relaxed">
+                  Hardcoded passwords and browser-only login tokens have been removed. To connect this admin portal to your Firebase project, copy{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-slate-900 text-amber-300">.env.example</code>{' '}
+                  to{' '}
+                  <code className="px-1.5 py-0.5 rounded bg-slate-900 text-amber-300">.env.local</code>{' '}
+                  and add the public Web App values from Firebase Console → Project Settings → General → Your apps:
+                </p>
+
+                <ul className="text-xs text-slate-300 space-y-1.5 bg-slate-900/90 border border-slate-700 rounded-2xl p-4 font-mono">
+                  <li>VITE_FIREBASE_API_KEY</li>
+                  <li>VITE_FIREBASE_AUTH_DOMAIN=shishir-pokhrel.firebaseapp.com</li>
+                  <li>VITE_FIREBASE_PROJECT_ID=shishir-pokhrel</li>
+                  <li>VITE_FIREBASE_MESSAGING_SENDER_ID</li>
+                  <li>VITE_FIREBASE_APP_ID</li>
+                </ul>
+
+                <p className="text-xs text-slate-400">
+                  Never place service account private keys or admin passwords in frontend files.
+                </p>
+              </motion.div>
+            ) : authState.status === 'signed_out' ? (
+              /* STATE 2: Signed out -> Google Sign-In */
+              <motion.div
+                key="signed-out-view"
                 initial={{ opacity: 0, scale: 0.98 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.98 }}
                 transition={{ duration: 0.3 }}
-                className="rounded-3xl bg-slate-800/90 border border-slate-700 p-6 sm:p-10 shadow-2xl backdrop-blur-md relative"
+                className="rounded-3xl bg-slate-800/90 border border-slate-700 p-6 sm:p-10 shadow-2xl backdrop-blur-md"
               >
-                {/* Header bar */}
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pb-6 border-b border-slate-700/80 mb-8">
                   <div className="flex items-center gap-3">
                     <div className="w-12 h-12 rounded-2xl bg-amber-400/10 border border-amber-400/30 flex items-center justify-center text-amber-400">
                       <Lock className="w-6 h-6" />
                     </div>
                     <div>
-                      <h3 className="font-bold text-lg text-white">Owner Verification Seat</h3>
-                      <p className="text-xs text-slate-400">Reserved seat for Shishir Pokhrel (laptopshishir9@gmail.com)</p>
+                      <h3 className="font-bold text-lg text-white">Admin Sign-In Required</h3>
+                      <p className="text-xs text-slate-400">
+                        Project: {configuredProjectId} • Verified Google account only
+                      </p>
                     </div>
                   </div>
 
                   <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-amber-400/40 text-xs font-extrabold text-amber-300">
                     <UserCheck className="w-4 h-4 text-amber-400" />
-                    <span>Single Seat: 1 / 1 User</span>
+                    <span>Firestore Rules Enforced</span>
                   </div>
                 </div>
 
-                {loginError && (
+                {authError && (
                   <div className="mb-6 p-4 rounded-xl bg-rose-950/70 border border-rose-800 text-rose-200 text-xs flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                    <span>{loginError}</span>
+                    <span>{authError}</span>
                   </div>
                 )}
 
-                {/* PERMANENTLY LOCKED LOGIN FORM (ACROSS ALL DEVICES: MOBILE, LAPTOP, DESKTOP) */}
-                <form onSubmit={handleLogin} className="space-y-5">
-                  <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-400/30 text-amber-200 text-xs sm:text-sm leading-relaxed">
-                    <div className="flex items-center gap-2 text-amber-300 font-bold mb-1">
-                      <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
-                      <span>Single Owner Seat Locked to laptopshishir9@gmail.com</span>
-                    </div>
-                    <span>
-                      This seat is exclusively reserved for <strong>Shishir Pokhrel</strong>. Only your registered email and secret master password can unlock this seat.
-                    </span>
-                  </div>
+                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-400/30 text-amber-200 text-xs sm:text-sm leading-relaxed mb-6">
+                  Sign in with your Google account to verify your identity with Firebase Authentication.
+                  Access to messages and site editing is only unlocked if your account UID is listed in{' '}
+                  <code className="text-amber-300">admins/&#123;uid&#125;</code> in Cloud Firestore.
+                </div>
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1.5" htmlFor="admin-email-input">
-                      Owner Gmail Address
-                    </label>
-                    <div className="relative">
-                      <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                      <input
-                        id="admin-email-input"
-                        type="email"
-                        required
-                        value={emailInput}
-                        onChange={(e) => setEmailInput(e.target.value)}
-                        placeholder="laptopshishir9@gmail.com"
-                        className="w-full pl-10 pr-4 py-3 rounded-xl bg-slate-900/90 border border-slate-700 text-white text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 focus:border-transparent placeholder:text-slate-500"
-                      />
+                <button
+                  type="button"
+                  id="admin-google-signin-btn"
+                  disabled={authActionLoading}
+                  onClick={handleGoogleSignIn}
+                  className="w-full py-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-blue-950 font-extrabold text-sm transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {authActionLoading ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4" />
+                  )}
+                  <span>{authActionLoading ? 'Signing in...' : 'Sign in with Google'}</span>
+                </button>
+              </motion.div>
+            ) : authState.status === 'pending_admin' ? (
+              /* STATE 3: Signed in, NOT yet authorized in Firestore `/admins/{uid}` */
+              <motion.div
+                key="pending-admin-view"
+                initial={{ opacity: 0, scale: 0.98 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.98 }}
+                className="rounded-3xl bg-slate-800/95 border border-amber-400/40 p-6 sm:p-10 shadow-2xl space-y-6"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-700">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-2xl bg-amber-400/10 border border-amber-400/30 flex items-center justify-center text-amber-400">
+                      <Lock className="w-6 h-6" />
                     </div>
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="block text-xs font-bold text-slate-300" htmlFor="admin-secret-password">
-                        Enter Secret Master Password
-                      </label>
-                      <span className="text-[11px] text-amber-300/90 font-medium">Single-Seat Protection</span>
+                    <div>
+                      <h3 className="font-bold text-lg text-white">
+                        Admin Authorization Pending
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Signed in as {authState.user?.email || 'unknown account'}
+                      </p>
                     </div>
-                    <div className="relative">
-                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-                      <input
-                        id="admin-secret-password"
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        value={passwordInput}
-                        onChange={(e) => setPasswordInput(e.target.value)}
-                        placeholder="Enter your secret master password"
-                        className="w-full pl-10 pr-11 py-3 rounded-xl bg-slate-900/90 border border-slate-700 text-white text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 focus:border-transparent placeholder:text-slate-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        className="absolute right-3.5 top-3.5 text-slate-400 hover:text-white cursor-pointer"
-                      >
-                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-700 text-xs text-slate-300 flex items-center justify-between gap-2">
-                    <span className="text-slate-400 flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span>Owner Seat Authentication</span>
-                    </span>
-                    <span className="text-[11px] text-emerald-400 flex items-center gap-1 font-medium">
-                      <span>Restricted to laptopshishir9@gmail.com</span>
-                    </span>
                   </div>
 
                   <button
-                    type="submit"
-                    id="admin-login-submit-btn"
-                    className="w-full py-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-blue-950 font-extrabold text-sm transition-all shadow-md hover:shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+                    type="button"
+                    onClick={handleSignOut}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-800 text-rose-200 text-xs font-bold transition-colors cursor-pointer"
                   >
-                    <Unlock className="w-4 h-4" />
-                    <span>Verify & Unlock Seat</span>
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign Out</span>
                   </button>
-                </form>
+                </div>
+
+                {authError && (
+                  <div className="p-4 rounded-xl bg-rose-950/70 border border-rose-800 text-rose-200 text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                    <span>{authError}</span>
+                  </div>
+                )}
+
+                <p className="text-sm text-slate-300 leading-relaxed">
+                  You are authenticated with Firebase, but no authorized admin document exists yet for this account in Cloud Firestore. Admin privileges are never assigned automatically by frontend code.
+                </p>
+
+                <div className="p-4 rounded-2xl bg-slate-900 border border-slate-700 space-y-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+                    {authState.user?.emailVerified
+                      ? 'Your Verified Firebase User UID'
+                      : 'Your Firebase User UID (Email Not Verified)'}
+                  </span>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <code className="text-xs sm:text-sm font-mono text-amber-300 break-all">
+                      {authState.user?.uid}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={handleCopyUid}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer shrink-0"
+                    >
+                      {copiedUid ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Copy UID</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-blue-950/50 border border-blue-800/60 text-xs text-sky-200 leading-relaxed">
+                  To authorize this account, create a document in Firebase Console → Firestore Database → collection{' '}
+                  <code className="text-amber-300">admins</code> → Document ID:{' '}
+                  <code className="text-amber-300">{authState.user?.uid}</code> with field{' '}
+                  <code className="text-amber-300">role: &quot;admin&quot;</code>, then click re-check below.
+                </div>
+
+                <button
+                  type="button"
+                  disabled={authActionLoading}
+                  onClick={handleReverifyAdmin}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-blue-950 text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${authActionLoading ? 'animate-spin' : ''}`} />
+                  <span>Re-check Admin Authorization</span>
+                </button>
               </motion.div>
             ) : (
-              /* =========================================================================
-                  STATE B: AUTHENTICATED SINGLE-SEAT DASHBOARD
-                 ========================================================================= */
+              /* STATE 4: Authorized Admin Dashboard */
               <motion.div
                 key="dashboard-view"
                 initial={{ opacity: 0, scale: 0.98 }}
@@ -423,17 +768,23 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
                           className="w-full h-full object-cover object-top"
                         />
                       ) : (
-                        <span className="flex items-center justify-center h-full text-xs font-bold text-amber-300">SP</span>
+                        <span className="flex items-center justify-center h-full text-xs font-bold text-amber-300">
+                          SP
+                        </span>
                       )}
                     </div>
                     <div>
                       <div className="flex items-center gap-2">
-                        <h3 className="font-extrabold text-base sm:text-lg text-white">Shishir's Admin Seat</h3>
+                        <h3 className="font-extrabold text-base sm:text-lg text-white">
+                          Shishir&apos;s Admin Seat
+                        </h3>
                         <span className="px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-700 text-[10px] font-bold">
-                          Active
+                          Verified
                         </span>
                       </div>
-                      <p className="text-xs text-slate-400">Single Seat • laptopshishir9@gmail.com</p>
+                      <p className="text-xs text-slate-400">
+                        {authState.user?.email} • Project: {configuredProjectId}
+                      </p>
                     </div>
                   </div>
 
@@ -450,98 +801,181 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
 
                     <button
                       type="button"
-                      onClick={handleLogout}
+                      onClick={handleSignOut}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-800 text-rose-200 text-xs font-bold transition-colors cursor-pointer"
                     >
                       <LogOut className="w-3.5 h-3.5" />
-                      <span>Lock Seat</span>
+                      <span>Sign Out</span>
                     </button>
                   </div>
                 </div>
 
-                {/* Cloud Firestore Multi-Device Status Banner */}
-                <div className="mb-6 p-3.5 rounded-2xl bg-gradient-to-r from-blue-950/90 via-slate-900 to-amber-950/40 border border-amber-400/40 text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-md">
-                  <div className="flex items-center gap-2.5">
-                    <span className="relative flex h-3 w-3">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
-                    </span>
-                    <span className="font-bold text-white">Firebase Firestore Multi-Device Real-Time Sync: Active</span>
+                {authError && (
+                  <div className="mb-6 p-3 rounded-xl bg-rose-950/70 border border-rose-800 text-rose-200 text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                    <span>{authError}</span>
                   </div>
-                  <span className="text-[11px] font-mono text-amber-300 bg-slate-950 px-2.5 py-1 rounded-full border border-amber-500/30">
-                    Live across Phone, Laptop & Desktop
-                  </span>
-                </div>
+                )}
 
                 {/* Sub-Navigation Tabs */}
-                <div className="flex items-center gap-2 mb-6 border-b border-slate-700/60 pb-3">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('messages')}
-                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      activeTab === 'messages'
-                        ? 'bg-amber-400 text-blue-950 shadow-xs'
-                        : 'bg-slate-900/60 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <span>Direct Visitor Messages</span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
-                        activeTab === 'messages' ? 'bg-blue-950 text-amber-300' : 'bg-slate-800 text-slate-300'
+                <div className="space-y-3 mb-6 border-b border-slate-700/60 pb-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('messages')}
+                      className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                        activeTab === 'messages'
+                          ? 'bg-amber-400 text-blue-950 shadow-xs'
+                          : 'bg-slate-900/60 text-slate-400 hover:text-white'
                       }`}
                     >
-                      {messages.length}
-                    </span>
-                    {unreadCount > 0 && (
-                      <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                    )}
-                  </button>
+                      <span>Direct Visitor Messages</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                          activeTab === 'messages'
+                            ? 'bg-blue-950 text-amber-300'
+                            : 'bg-slate-800 text-slate-300'
+                        }`}
+                      >
+                        {messages.length}
+                      </span>
+                      {unreadCount > 0 && (
+                        <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                      )}
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('customization')}
-                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      activeTab === 'customization'
-                        ? 'bg-amber-400 text-blue-950 shadow-xs'
-                        : 'bg-slate-900/60 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <School className="w-3.5 h-3.5" />
-                    <span>College Logo, Photo & Password</span>
-                  </button>
+                    <button
+                      type="button"
+                      id="admin-tab-orders"
+                      onClick={() => setActiveTab('orders')}
+                      className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                        activeTab === 'orders'
+                          ? 'bg-amber-400 text-blue-950 shadow-xs'
+                          : 'bg-slate-900/60 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <ClipboardList className="w-3.5 h-3.5" />
+                      <span>Orders</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('customization')}
+                      className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                        activeTab === 'customization'
+                          ? 'bg-amber-400 text-blue-950 shadow-xs'
+                          : 'bg-slate-900/60 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <School className="w-3.5 h-3.5" />
+                      <span>College Logo & Profile Photo</span>
+                    </button>
+                  </div>
+
+                  {/* Selected Sections Content Management System */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2">
+                    {(
+                      [
+                        ['profile', 'Profile'],
+                        ['hero', 'Hero'],
+                        ['about', 'About'],
+                        ['education', 'Education'],
+                        ['skills', 'Skills'],
+                        ['hobbies', 'Hobbies'],
+                        ['projects', 'Projects'],
+                        ['certificates', 'Certificates'],
+                        ['social_links', 'Social Links'],
+                        ['services', 'Services'],
+                        ['future_goals', 'Future Goals'],
+                        ['contact', 'Contact'],
+                        ['footer', 'Footer'],
+                      ] as const
+                    ).map(([tabKey, label]) => (
+                      <button
+                        key={tabKey}
+                        type="button"
+                        onClick={() => setActiveTab(tabKey)}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                          activeTab === tabKey
+                            ? 'bg-blue-600 text-white shadow-xs'
+                            : 'bg-slate-900/80 text-slate-300 hover:bg-slate-700 hover:text-white border border-slate-700/70'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {/* TAB 1: VISITOR MESSAGES LIST */}
                 {activeTab === 'messages' && (
                   <div className="space-y-4">
-                    <div className="flex items-center justify-between text-xs text-slate-400 pb-2">
-                      <span>Total messages received from visitors: <strong>{messages.length}</strong></span>
-                      {messages.length > 0 && (
+                    {messagesError && (
+                      <div className="p-3 rounded-xl bg-rose-950 border border-rose-800 text-rose-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                          <span>{messagesError}</span>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            if (window.confirm('Are you sure you want to clear all stored visitor messages?')) {
-                              clearAllMessages();
-                            }
-                          }}
-                          className="text-rose-400 hover:underline flex items-center gap-1 cursor-pointer"
+                          onClick={handleRetryMessages}
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 font-bold transition-colors cursor-pointer shrink-0"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Clear All</span>
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Retry</span>
                         </button>
-                      )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between text-xs text-slate-400 pb-2">
+                      <span>
+                        {isMessagesLoading
+                          ? 'Loading messages...'
+                          : (
+                            <>
+                              Total messages received: <strong>{messages.length}</strong>
+                            </>
+                          )}
+                      </span>
                     </div>
 
-                    {messages.length === 0 ? (
+                    {isMessagesLoading ? (
+                      <div className="p-12 text-center rounded-2xl bg-slate-900/70 border border-slate-700/60">
+                        <RefreshCw className="w-8 h-8 text-amber-400 animate-spin mx-auto mb-3" />
+                        <h4 className="text-white font-bold text-sm">Loading visitor messages...</h4>
+                        <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
+                          Fetching the latest inbox entries from Cloud Firestore.
+                        </p>
+                      </div>
+                    ) : messagesError && messages.length === 0 ? (
+                      <div className="p-12 text-center rounded-2xl bg-slate-900/70 border border-rose-800/60">
+                        <AlertCircle className="w-10 h-10 text-rose-400 mx-auto mb-3" />
+                        <h4 className="text-white font-bold text-sm">Could not load visitor messages</h4>
+                        <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto mb-4">
+                          {messagesError}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleRetryMessages}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-blue-950 text-xs font-extrabold transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Try Again</span>
+                        </button>
+                      </div>
+                    ) : messages.length === 0 ? (
                       <div className="p-12 text-center rounded-2xl bg-slate-900/70 border border-slate-700/60">
                         <CircleDot className="w-10 h-10 text-slate-500 mx-auto mb-3" />
                         <h4 className="text-white font-bold text-sm">No visitor messages yet</h4>
                         <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
-                          When visitors fill out the form ("Wanna create something from me? Then fill the below form"), their message will appear right here.
+                          When visitors submit the contact form, their messages will appear here.
                         </p>
                       </div>
                     ) : (
-                      messages.map((msg) => (
+                      messages.map((msg) => {
+                        const pendingAction = pendingMessageIds[msg.id];
+                        const isPending = Boolean(pendingAction);
+                        return (
                         <div
                           key={msg.id}
                           className={`p-5 rounded-2xl border transition-all ${
@@ -553,35 +987,55 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
                             <div>
                               <div className="flex items-center gap-2">
-                                <span className="font-extrabold text-sm text-amber-300">{msg.name}</span>
+                                <span className="font-extrabold text-sm text-amber-300">
+                                  {msg.name}
+                                </span>
                                 {!msg.read && (
                                   <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[10px] font-bold">
                                     NEW
                                   </span>
                                 )}
                               </div>
-                              <span className="text-xs text-slate-400">{msg.email || 'No email provided'}</span>
+                              <span className="text-xs text-slate-400">
+                                {msg.email || 'No email provided'}
+                              </span>
                             </div>
 
                             <div className="flex items-center gap-3 text-xs">
-                              <span className="text-[11px] text-slate-500">{msg.timestamp}</span>
+                              <span className="text-[11px] text-slate-500">
+                                {formatMessageTimestamp(msg.createdAt)}
+                              </span>
 
                               <button
                                 type="button"
-                                onClick={() => toggleMessageRead(msg.id)}
+                                disabled={isPending}
+                                onClick={() => void handleToggleRead(msg)}
                                 title={msg.read ? 'Mark as Unread' : 'Mark as Read'}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed text-slate-400 hover:text-white transition-colors cursor-pointer"
                               >
-                                <CheckCircle2 className={`w-4 h-4 ${msg.read ? 'text-emerald-400' : 'text-slate-500'}`} />
+                                {pendingAction === 'toggle' ? (
+                                  <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
+                                ) : (
+                                  <CheckCircle2
+                                    className={`w-4 h-4 ${
+                                      msg.read ? 'text-emerald-400' : 'text-slate-500'
+                                    }`}
+                                  />
+                                )}
                               </button>
 
                               <button
                                 type="button"
-                                onClick={() => deleteVisitorMessage(msg.id)}
+                                disabled={isPending}
+                                onClick={() => void handleDeleteMessage(msg.id)}
                                 title="Delete Message"
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
+                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 disabled:opacity-50 disabled:cursor-not-allowed text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
                               >
-                                <Trash2 className="w-4 h-4" />
+                                {pendingAction === 'delete' ? (
+                                  <RefreshCw className="w-4 h-4 animate-spin text-rose-400" />
+                                ) : (
+                                  <Trash2 className="w-4 h-4" />
+                                )}
                               </button>
                             </div>
                           </div>
@@ -608,46 +1062,47 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
                             )}
                           </div>
                         </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 )}
 
-                {/* TAB 2: COLLEGE LOGO, PROFILE PHOTO & SECRET PASSWORD */}
+                {/* TAB 2: COLLEGE LOGO & PROFILE PHOTO (Spark-plan Firestore, no Storage) */}
                 {activeTab === 'customization' && (
                   <div className="space-y-8">
-                    
-                    {/* 1. College Logo Upload (Only Shishir in this seat) */}
+                    {/* 1. College Logo */}
                     <div className="p-5 rounded-2xl bg-slate-900 border border-slate-700">
                       <div className="flex items-center justify-between mb-2">
                         <div className="flex items-center gap-2">
                           <School className="w-4 h-4 text-amber-400" />
-                          <h4 className="font-bold text-sm text-white">College & School Logo (Everest Secondary School & College)</h4>
+                          <h4 className="font-bold text-sm text-white">
+                            College & School Logo (Everest Secondary School & College)
+                          </h4>
                         </div>
-                        <span className="text-[10px] text-emerald-400 bg-emerald-950 px-2.5 py-0.5 rounded-full border border-emerald-800 font-mono">
-                          Firebase Real-time
-                        </span>
                       </div>
                       <p className="text-xs text-slate-400 mb-4">
-                        Upload your official college or school logo here. It immediately syncs to Cloud Firestore and updates in your Education card across all devices.
+                        Images are compressed to fit within Cloud Firestore&apos;s free Spark plan limits (no Firebase Storage required).
                       </p>
 
-                      {isLogoSyncing && (
-                        <div className="mb-4 p-3 rounded-xl bg-blue-950 border border-blue-800 text-sky-200 text-xs flex items-center gap-2">
-                          <RefreshCw className="w-4 h-4 text-amber-400 animate-spin" />
-                          <span>Optimizing & syncing college logo to Firebase Cloud Firestore...</span>
-                        </div>
-                      )}
-
-                      {logoSavedSuccess && (
-                        <div className="mb-4 p-3 rounded-xl bg-emerald-950 border border-emerald-600 text-emerald-200 text-xs flex items-center gap-2 shadow-sm">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                          <span>College logo synced to Firebase Firestore! Active across all devices.</span>
+                      {logoFeedback && (
+                        <div
+                          className={`mb-4 p-3 rounded-xl text-xs flex items-center gap-2 border ${
+                            logoFeedback.isError
+                              ? 'bg-rose-950 border-rose-800 text-rose-200'
+                              : 'bg-emerald-950 border-emerald-600 text-emerald-200'
+                          }`}
+                        >
+                          {logoFeedback.isError ? (
+                            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                          ) : (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                          )}
+                          <span>{logoFeedback.text}</span>
                         </div>
                       )}
 
                       <div className="flex flex-col sm:flex-row items-center gap-5">
-                        {/* Current Logo Preview */}
                         <div className="w-24 h-24 rounded-2xl border-2 border-dashed border-amber-400/50 bg-slate-950 p-2 flex items-center justify-center shrink-0">
                           {schoolLogo ? (
                             <img
@@ -664,12 +1119,24 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
                         </div>
 
                         <div className="flex flex-wrap items-center gap-3">
-                          <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs cursor-pointer transition-colors shadow-xs">
-                            <School className="w-4 h-4 text-amber-300" />
-                            <span>{isLogoSyncing ? 'Syncing...' : 'Upload College Logo File'}</span>
+                          <label
+                            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 text-white font-bold text-xs transition-colors shadow-xs ${
+                              isLogoSyncing
+                                ? 'opacity-60 cursor-not-allowed'
+                                : 'hover:bg-blue-500 cursor-pointer'
+                            }`}
+                          >
+                            {logoAction === 'upload' ? (
+                              <RefreshCw className="w-4 h-4 text-amber-300 animate-spin" />
+                            ) : (
+                              <School className="w-4 h-4 text-amber-300" />
+                            )}
+                            <span>
+                              {logoAction === 'upload' ? 'Saving...' : 'Upload College Logo File'}
+                            </span>
                             <input
                               type="file"
-                              accept="image/*"
+                              accept="image/jpeg,image/png,image/webp"
                               disabled={isLogoSyncing}
                               onChange={handleSchoolLogoUpload}
                               className="hidden"
@@ -680,21 +1147,25 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
                             <>
                               <button
                                 type="button"
-                                onClick={() => downloadDataUrlFile(schoolLogo, 'college-logo.png')}
+                                onClick={() => downloadDataUrlFile(schoolLogo, 'college-logo.jpg')}
                                 className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-blue-950 text-xs font-bold transition-colors cursor-pointer"
-                                title="Download as college-logo.png for your GitHub repository"
                               >
                                 <Download className="w-3.5 h-3.5" />
-                                <span>Download college-logo.png</span>
+                                <span>Download</span>
                               </button>
 
                               <button
                                 type="button"
-                                onClick={handleRemoveSchoolLogo}
-                                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-rose-950 border border-slate-700 text-rose-300 text-xs font-bold transition-colors cursor-pointer"
+                                disabled={isLogoSyncing}
+                                onClick={() => void handleRemoveSchoolLogo()}
+                                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-rose-950 disabled:opacity-60 disabled:cursor-not-allowed border border-slate-700 text-rose-300 text-xs font-bold transition-colors cursor-pointer"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Remove</span>
+                                {logoAction === 'remove' ? (
+                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
+                                <span>{logoAction === 'remove' ? 'Removing...' : 'Remove'}</span>
                               </button>
                             </>
                           )}
@@ -702,39 +1173,30 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
                       </div>
                     </div>
 
-                    {/* 2. Owner Profile Photo Update */}
+                    {/* 2. Owner Profile Photo */}
                     <div className="p-5 rounded-2xl bg-slate-900 border border-slate-700">
-                      <div className="flex items-center justify-between mb-2">
-                        <div className="flex items-center gap-2">
-                          <Camera className="w-4 h-4 text-amber-400" />
-                          <h4 className="font-bold text-sm text-white">Owner Profile Photo Update (Global Device Sync)</h4>
-                        </div>
-                        <span className="text-[10px] text-emerald-400 bg-emerald-950 px-2.5 py-0.5 rounded-full border border-emerald-800 font-mono">
-                          Firebase Real-time
-                        </span>
+                      <div className="flex items-center gap-2 mb-2">
+                        <Camera className="w-4 h-4 text-amber-400" />
+                        <h4 className="font-bold text-sm text-white">Owner Profile Photo</h4>
                       </div>
                       <p className="text-xs text-slate-400 mb-4">
-                        Upload your real photograph here. It is automatically compressed, uploaded to Firebase Firestore, and synced in real-time across your mobile phone, laptop, iPad, and all devices worldwide.
+                        Automatically resized to keep Firestore documents compact on the free Spark plan.
                       </p>
 
-                      {isPhotoSyncing && (
-                        <div className="mb-4 p-3.5 rounded-xl bg-blue-950 border border-blue-700 text-sky-200 text-xs flex items-center gap-2">
-                          <RefreshCw className="w-4 h-4 text-amber-400 animate-spin shrink-0" />
-                          <span>Optimizing and syncing photo to Firebase Firestore cloud database...</span>
-                        </div>
-                      )}
-
-                      {photoSavedSuccess && (
-                        <div className="mb-4 p-4 rounded-xl bg-emerald-950/90 border border-emerald-500 text-emerald-200 text-xs sm:text-sm flex items-start gap-3 shadow-lg">
-                          <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-                          <div>
-                            <strong className="block text-emerald-300 font-bold mb-1">
-                              🔥 Live Across All Devices!
-                            </strong>
-                            <span>
-                              Your photo has been synced to Cloud Firestore. Open this site on your mobile phone or refresh on any device to see your new photo live!
-                            </span>
-                          </div>
+                      {photoFeedback && (
+                        <div
+                          className={`mb-4 p-3 rounded-xl text-xs flex items-center gap-2 border ${
+                            photoFeedback.isError
+                              ? 'bg-rose-950 border-rose-800 text-rose-200'
+                              : 'bg-emerald-950 border-emerald-600 text-emerald-200'
+                          }`}
+                        >
+                          {photoFeedback.isError ? (
+                            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                          ) : (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                          )}
+                          <span>{photoFeedback.text}</span>
                         </div>
                       )}
 
@@ -748,17 +1210,31 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
                               className="w-full h-full object-cover object-top"
                             />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center text-xs font-bold text-slate-500">SP</div>
+                            <div className="w-full h-full flex items-center justify-center text-xs font-bold text-slate-500">
+                              SP
+                            </div>
                           )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-3">
-                          <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-blue-950 font-extrabold text-xs cursor-pointer transition-colors shadow-md">
-                            <Camera className="w-4 h-4" />
-                            <span>{isPhotoSyncing ? 'Syncing to Cloud...' : 'Upload & Sync New Photo'}</span>
+                          <label
+                            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-400 text-blue-950 font-extrabold text-xs transition-colors shadow-md ${
+                              isPhotoSyncing
+                                ? 'opacity-60 cursor-not-allowed'
+                                : 'hover:bg-amber-300 cursor-pointer'
+                            }`}
+                          >
+                            {photoAction === 'upload' ? (
+                              <RefreshCw className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Camera className="w-4 h-4" />
+                            )}
+                            <span>
+                              {photoAction === 'upload' ? 'Saving...' : 'Upload New Photo'}
+                            </span>
                             <input
                               type="file"
-                              accept="image/*"
+                              accept="image/jpeg,image/png,image/webp"
                               disabled={isPhotoSyncing}
                               onChange={handleOwnerPhotoUpload}
                               className="hidden"
@@ -770,110 +1246,70 @@ export const OwnerBackendSection: React.FC<OwnerBackendSectionProps> = ({ onBack
                               type="button"
                               onClick={() => downloadDataUrlFile(ownerPhoto, 'shishir-photo.jpg')}
                               className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition-colors cursor-pointer"
-                              title="Download as shishir-photo.jpg for your GitHub repository"
                             >
                               <Download className="w-3.5 h-3.5" />
-                              <span>Download shishir-photo.jpg</span>
+                              <span>Download</span>
                             </button>
                           )}
-                        </div>
-                      </div>
 
-                      <div className="mt-4 p-3.5 rounded-xl bg-blue-950/60 border border-blue-800 text-xs text-sky-200 leading-relaxed">
-                        <div className="flex items-center gap-1.5 text-amber-300 font-bold mb-1">
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Multi-Device Sync Active:</span>
+                          <button
+                            type="button"
+                            disabled={isPhotoSyncing}
+                            onClick={() => void handleRemoveOwnerPhoto()}
+                            className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-rose-950 disabled:opacity-60 disabled:cursor-not-allowed border border-slate-700 text-rose-300 text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            {photoAction === 'remove' ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {photoAction === 'remove' ? 'Resetting...' : 'Reset to Default'}
+                            </span>
+                          </button>
                         </div>
-                        When you upload your photo here, Firebase Firestore instantly distributes it to your phone and all devices. If you also want it permanently baked into your GitHub Pages repository code, keep the <code>public/assets/shishir-photo.jpg</code> file bundled when you run <code>git push</code>!
                       </div>
                     </div>
-
-                    {/* 3. Change Secret Password */}
-                    <form onSubmit={handleChangePassword} className="p-5 rounded-2xl bg-slate-900 border border-slate-700 space-y-4">
-                      <div className="flex items-center gap-2 mb-1">
-                        <KeyRound className="w-4 h-4 text-amber-400" />
-                        <h4 className="font-bold text-sm text-white">Change Your Secret Password</h4>
-                      </div>
-                      <p className="text-xs text-slate-400">
-                        Update the secret password used to lock and unlock this private seat.
-                      </p>
-
-                      {passwordChangeMsg && (
-                        <div
-                          className={`p-3 rounded-xl text-xs flex items-center gap-2 border ${
-                            passwordChangeMsg.isError
-                              ? 'bg-rose-950 border-rose-800 text-rose-200'
-                              : 'bg-emerald-950 border-emerald-800 text-emerald-200'
-                          }`}
-                        >
-                          {passwordChangeMsg.isError ? (
-                            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                          ) : (
-                            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                          )}
-                          <span>{passwordChangeMsg.text}</span>
-                        </div>
-                      )}
-
-                      <div className="space-y-3 max-w-md">
-                        <div>
-                          <label className="block text-xs font-bold text-slate-300 mb-1">
-                            Current Secret Password
-                          </label>
-                          <input
-                            type="password"
-                            required
-                            placeholder="Enter current password"
-                            value={currentPass}
-                            onChange={(e) => setCurrentPass(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-slate-300 mb-1">
-                            New Secret Password
-                          </label>
-                          <input
-                            type="password"
-                            required
-                            placeholder="Enter new secret password"
-                            value={updatedPass}
-                            onChange={(e) => setUpdatedPass(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-bold text-slate-300 mb-1">
-                            Confirm New Secret Password
-                          </label>
-                          <input
-                            type="password"
-                            required
-                            placeholder="Re-type new secret password"
-                            value={confirmUpdatedPass}
-                            onChange={(e) => setConfirmUpdatedPass(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
-                          />
-                        </div>
-                      </div>
-
-                      <button
-                        type="submit"
-                        className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-blue-950 font-extrabold text-xs transition-colors cursor-pointer"
-                      >
-                        Update Secret Password
-                      </button>
-                    </form>
-
                   </div>
                 )}
+
+                {activeTab === 'orders' && <OrdersManager />}
+                {activeTab === 'profile' && <ProfileSettingsEditor />}
+                {activeTab === 'hero' && <HeroSectionEditor />}
+                {activeTab === 'about' && <AboutSectionEditor />}
+                {activeTab === 'education' && (
+                  <CollectionManager collectionName={COLLECTIONS.EDUCATION} />
+                )}
+                {activeTab === 'skills' && (
+                  <CollectionManager collectionName={COLLECTIONS.SKILLS} />
+                )}
+                {activeTab === 'hobbies' && (
+                  <CollectionManager collectionName={COLLECTIONS.HOBBIES} />
+                )}
+                {activeTab === 'projects' && (
+                  <CollectionManager collectionName={COLLECTIONS.PROJECTS} />
+                )}
+                {activeTab === 'certificates' && (
+                  <CollectionManager collectionName={COLLECTIONS.CERTIFICATES} />
+                )}
+                {activeTab === 'social_links' && (
+                  <CollectionManager collectionName={COLLECTIONS.SOCIAL_LINKS} />
+                )}
+                {activeTab === 'services' && (
+                  <CollectionManager collectionName={COLLECTIONS.SERVICES} />
+                )}
+                {activeTab === 'future_goals' && <FutureGoalEditor />}
+                {activeTab === 'contact' && (
+                  <ContactSectionEditor
+                    onOpenSocialLinks={() => setActiveTab('social_links')}
+                    onOpenMessages={() => setActiveTab('messages')}
+                  />
+                )}
+                {activeTab === 'footer' && <FooterSectionEditor />}
               </motion.div>
             )}
           </AnimatePresence>
         </div>
-
       </div>
     </div>
   );

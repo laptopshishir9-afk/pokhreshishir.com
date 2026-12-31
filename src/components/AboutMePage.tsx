@@ -15,26 +15,38 @@ import {
   subscribeProfilePhoto,
   DEFAULT_PHOTO_PATHS
 } from '../utils/photoManager';
+import { usePortfolioContent } from '../context/PortfolioContentContext';
 
 interface AboutMePageProps {
   onBackToHome: () => void;
 }
 
 export const AboutMePage: React.FC<AboutMePageProps> = ({ onBackToHome }) => {
-  const [photoSrc, setPhotoSrc] = useState<string>(() => getStoredProfilePhoto() || DEFAULT_PHOTO_PATHS[0]);
+  const { profile, siteContent } = usePortfolioContent();
+  const [photoSrc, setPhotoSrc] = useState<string>(
+    () => profile.photoUrl || getStoredProfilePhoto() || DEFAULT_PHOTO_PATHS[0]
+  );
   const [photoError, setPhotoError] = useState(false);
+
+  const customParagraphs = profile.bioFull
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
     const unsubscribe = subscribeProfilePhoto((newUrl) => {
-      if (newUrl) {
-        setPhotoSrc(newUrl);
-        setPhotoError(false);
-      }
+      setPhotoSrc(profile.photoUrl || newUrl || DEFAULT_PHOTO_PATHS[0]);
+      setPhotoError(false);
     });
     return unsubscribe;
-  }, []);
+  }, [profile.photoUrl]);
+
+  useEffect(() => {
+    setPhotoSrc(profile.photoUrl || getStoredProfilePhoto() || DEFAULT_PHOTO_PATHS[0]);
+    setPhotoError(false);
+  }, [profile.photoUrl]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pt-20 pb-24 font-sans">
@@ -53,7 +65,7 @@ export const AboutMePage: React.FC<AboutMePageProps> = ({ onBackToHome }) => {
 
           <div className="flex items-center gap-2 text-xs font-bold text-blue-950">
             <span className="w-2 h-2 rounded-full bg-amber-400" />
-            <span>Shishir Pokhrel • Full Biography</span>
+            <span>{profile.name} • Full Biography</span>
           </div>
 
           <a
@@ -114,20 +126,20 @@ export const AboutMePage: React.FC<AboutMePageProps> = ({ onBackToHome }) => {
                 <span>Personal Story & Background</span>
               </div>
               <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-extrabold text-blue-950 tracking-tight">
-                Shishir Pokhrel
+                {profile.name}
               </h1>
               <p className="text-base sm:text-lg font-bold text-blue-700 mt-1">
-                Class 11 Computer Science Student • Aspiring Software Engineer
+                {profile.headline || 'Class 11 Computer Science Student • Aspiring Software Engineer'}
               </p>
 
               <div className="mt-4 flex flex-wrap gap-2.5 justify-center md:justify-start text-xs font-semibold text-slate-700">
                 <span className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-sky-200 text-blue-950 shadow-2xs">
                   <MapPin className="w-3.5 h-3.5 text-blue-600" />
-                  Jitgadhi, Butwal-13, Rupandehi, Nepal
+                  {profile.location}
                 </span>
                 <span className="flex items-center gap-1.5 bg-white px-3 py-1.5 rounded-xl border border-amber-200 text-amber-950 shadow-2xs">
                   <GraduationCap className="w-3.5 h-3.5 text-amber-600" />
-                  Everest English Boarding Secondary School
+                  {siteContent.schoolName}
                 </span>
               </div>
             </div>
@@ -152,25 +164,35 @@ export const AboutMePage: React.FC<AboutMePageProps> = ({ onBackToHome }) => {
             </h2>
           </div>
 
-          {/* Paragraph 1 */}
-          <p className="leading-relaxed">
-            I’m <strong className="font-extrabold text-blue-950">Shishir Pokhrel</strong>, a Class 11 Computer Science student studying at <strong className="font-extrabold text-blue-950">Everest English Boarding Secondary School</strong>. I live in <strong className="font-extrabold text-blue-950">Jitgadhi, Butwal-13, Rupandehi, Nepal</strong>. I have always been interested in learning new things and exploring how different things work. I enjoy learning something new every day, even if it is something small, because I believe that improving little by little can make a big difference over time.
-          </p>
+          {customParagraphs.length > 0 ? (
+            customParagraphs.map((paragraph, idx) => (
+              <p key={idx} className="leading-relaxed whitespace-pre-line">
+                {paragraph}
+              </p>
+            ))
+          ) : (
+            <>
+              {/* Paragraph 1 */}
+              <p className="leading-relaxed">
+                I’m <strong className="font-extrabold text-blue-950">Shishir Pokhrel</strong>, a Class 11 Computer Science student studying at <strong className="font-extrabold text-blue-950">Everest English Boarding Secondary School</strong>. I live in <strong className="font-extrabold text-blue-950">Jitgadhi, Butwal-13, Rupandehi, Nepal</strong>. I have always been interested in learning new things and exploring how different things work. I enjoy learning something new every day, even if it is something small, because I believe that improving little by little can make a big difference over time.
+              </p>
 
-          {/* Paragraph 2 */}
-          <p className="leading-relaxed">
-            I’m especially interested in <strong className="font-extrabold text-blue-950">coding, website building, technology, and video editing</strong>. I like building things and turning simple ideas into something useful. I know the basics of <strong className="font-extrabold text-blue-950">C and QBasic</strong>, and I’m currently learning <strong className="font-extrabold text-blue-950">Python</strong> along with web development and other computer-related skills. I also enjoy creating websites and experimenting with different ideas, even though I’m still a student and at the beginning of my journey.
-          </p>
+              {/* Paragraph 2 */}
+              <p className="leading-relaxed">
+                I’m especially interested in <strong className="font-extrabold text-blue-950">coding, website building, technology, and video editing</strong>. I like building things and turning simple ideas into something useful. I know the basics of <strong className="font-extrabold text-blue-950">C and QBasic</strong>, and I’m currently learning <strong className="font-extrabold text-blue-950">Python</strong> along with web development and other computer-related skills. I also enjoy creating websites and experimenting with different ideas, even though I’m still a student and at the beginning of my journey.
+              </p>
 
-          {/* Paragraph 3 */}
-          <p className="leading-relaxed">
-            Apart from coding and technology, I enjoy <strong className="font-extrabold text-blue-950">video editing</strong> in my free time. I like trying different editing techniques and creating something interesting from simple footage. I also practice my <strong className="font-extrabold text-blue-950">handwriting</strong>, and I try to use my free time to learn or improve something instead of always spending it doing the same things. My hobbies and interests keep changing as I discover new things, and I enjoy that process of exploring and learning.
-          </p>
+              {/* Paragraph 3 */}
+              <p className="leading-relaxed">
+                Apart from coding and technology, I enjoy <strong className="font-extrabold text-blue-950">video editing</strong> in my free time. I like trying different editing techniques and creating something interesting from simple footage. I also practice my <strong className="font-extrabold text-blue-950">handwriting</strong>, and I try to use my free time to learn or improve something instead of always spending it doing the same things. My hobbies and interests keep changing as I discover new things, and I enjoy that process of exploring and learning.
+              </p>
 
-          {/* Paragraph 4 */}
-          <p className="leading-relaxed">
-            As a student, I’m still learning and I don’t have a long list of professional achievements or major projects yet. However, I’m interested in building my skills through practice and real projects as I continue my studies. I want to keep improving my coding, web development, editing, and problem-solving skills. In the future, my goal is to become a <strong className="font-extrabold text-blue-950">software engineer</strong> and use technology to build useful, creative, and meaningful things. For now, I’m focused on learning, experimenting, and taking one step at a time toward that goal.
-          </p>
+              {/* Paragraph 4 */}
+              <p className="leading-relaxed">
+                As a student, I’m still learning and I don’t have a long list of professional achievements or major projects yet. However, I’m interested in building my skills through practice and real projects as I continue my studies. I want to keep improving my coding, web development, editing, and problem-solving skills. In the future, my goal is to become a <strong className="font-extrabold text-blue-950">software engineer</strong> and use technology to build useful, creative, and meaningful things. For now, I’m focused on learning, experimenting, and taking one step at a time toward that goal.
+              </p>
+            </>
+          )}
 
           {/* Summary Highlights */}
           <div className="mt-8 pt-8 border-t border-sky-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

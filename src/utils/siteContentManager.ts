@@ -1,8 +1,14 @@
-// Centralized Website Text & Content Manager with Real-Time Firebase Firestore Cloud Sync.
-// Any text edited from the Seat Admin updates immediately across ALL devices (mobile, laptop, etc.).
+// Centralized Website Text & Content Manager with Cloud Firestore Sync.
+// Falls back cleanly to DEFAULT_SITE_CONTENT until `.env.local` is configured.
+// Admin writes require an authenticated user verified against `/admins/{uid}` in Firestore rules.
 
-import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { auth, db, isFirebaseConfigured } from '../firebase';
+import {
+  OperationType,
+  getUserFriendlyFirestoreError,
+  handleFirestoreError,
+} from './firestoreErrors';
 
 export interface SiteContent {
   heroPrefix: string;
@@ -14,8 +20,8 @@ export interface SiteContent {
   academicMilestone: string;
   futureGoal: string;
   aboutStory: string;
-  lastUpdated: number;
-  updatedBy: string;
+  updatedAt?: unknown;
+  updatedBy?: string;
 }
 
 export const DEFAULT_SITE_CONTENT: SiteContent = {
@@ -31,47 +37,50 @@ export const DEFAULT_SITE_CONTENT: SiteContent = {
     "To become a highly skilled Software Engineer, creating scalable software applications, modern websites, and impactful technological solutions.",
   aboutStory:
     "My journey began with a natural curiosity for how computers work and how ideas can be turned into interactive software. Every day, I practice coding, study computer science fundamentals, and explore modern web development.",
-  lastUpdated: 1727049600000,
-  updatedBy: "laptopshishir9@gmail.com",
 };
 
-const LOCAL_STORAGE_KEY = 'shishir_site_custom_content_v1';
 const CONTENT_EVENT = 'shishir_content_updated_event';
+const CONTENT_PATH = 'site_content/default';
 
-// In-memory reactive state
 let currentContent: SiteContent = { ...DEFAULT_SITE_CONTENT };
+let initialFetchSucceeded = false;
+let inFlightContentFetch: Promise<boolean> | null = null;
 
-// Load from localStorage immediately so rendering is instant
-if (typeof window !== 'undefined') {
-  try {
-    const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (cached) {
-      currentContent = { ...DEFAULT_SITE_CONTENT, ...JSON.parse(cached) };
-    }
-  } catch {
-    // Ignore parse error
-  }
-}
+async function fetchInitialSiteContent(): Promise<boolean> {
+  if (initialFetchSucceeded) return true;
+  if (!isFirebaseConfigured || !db || typeof window === 'undefined') return false;
+  if (inFlightContentFetch) return inFlightContentFetch;
 
-// Subscribe to Firestore for real-time live synchronization across all devices
-if (typeof window !== 'undefined') {
-  try {
-    const contentDocRef = doc(db, 'site_content', 'default');
-    onSnapshot(contentDocRef, (snapshot) => {
-      if (snapshot.exists()) {
-        const data = snapshot.data() as Partial<SiteContent>;
+  inFlightContentFetch = (async () => {
+    try {
+      const snap = await getDoc(doc(db, 'site_content', 'default'));
+      if (snap.exists()) {
+        const data = snap.data() as Partial<SiteContent>;
         currentContent = { ...DEFAULT_SITE_CONTENT, ...data };
-        try {
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(currentContent));
-        } catch {
-          // Ignore quota
-        }
         window.dispatchEvent(new CustomEvent(CONTENT_EVENT, { detail: currentContent }));
       }
-    });
-  } catch (err) {
-    console.warn('Firestore offline or initializing', err);
-  }
+      initialFetchSucceeded = true;
+      return true;
+    } catch (err) {
+      console.warn(
+        'Using default site content (Firestore fetch skipped):',
+        getUserFriendlyFirestoreError(err, 'Unable to load site content.')
+      );
+      return false;
+    } finally {
+      inFlightContentFetch = null;
+    }
+  })();
+
+  return inFlightContentFetch;
+}
+
+export function retrySiteContentFetch(): Promise<boolean> {
+  return fetchInitialSiteContent();
+}
+
+if (typeof window !== 'undefined' && isFirebaseConfigured) {
+  void fetchInitialSiteContent();
 }
 
 export function getSiteContent(): SiteContent {
@@ -82,6 +91,9 @@ export function subscribeSiteContent(callback: (content: SiteContent) => void): 
   if (typeof window === 'undefined') return () => {};
 
   callback(currentContent);
+  if (isFirebaseConfigured && !initialFetchSucceeded) {
+    void fetchInitialSiteContent();
+  }
 
   const handler = (e: Event) => {
     const custom = e as CustomEvent<SiteContent>;
@@ -94,31 +106,118 @@ export function subscribeSiteContent(callback: (content: SiteContent) => void): 
   return () => window.removeEventListener(CONTENT_EVENT, handler);
 }
 
-// Save updated text: saves locally AND updates Firestore so all mobile devices & visitors update live
-export async function updateSiteContent(updates: Partial<SiteContent>): Promise<{ success: boolean; error?: string }> {
-  try {
-    const newContent: SiteContent = {
-      ...currentContent,
-      ...updates,
-      lastUpdated: Date.now(),
-      updatedBy: "laptopshishir9@gmail.com",
+const SITE_CONTENT_MAX_LENGTHS: Record<
+  keyof Omit<SiteContent, 'updatedAt' | 'updatedBy'>,
+  number
+> = {
+  heroPrefix: 60,
+  heroName: 120,
+  heroSubtitle: 200,
+  heroIntro: 1500,
+  schoolName: 200,
+  schoolLocation: 200,
+  academicMilestone: 200,
+  futureGoal: 1000,
+  aboutStory: 5000,
+};
+
+const SITE_CONTENT_FIELDS = Object.keys(SITE_CONTENT_MAX_LENGTHS) as Array<
+  keyof Omit<SiteContent, 'updatedAt' | 'updatedBy'>
+>;
+
+/**
+ * Admin-only update of site text content in Firestore.
+ * Supports updating individual fields independently while preserving untouched fields.
+ * Uses `serverTimestamp()` and the authenticated user's UID to match `firestore.rules`.
+ */
+export async function updateSiteContent(
+  updates: Partial<Omit<SiteContent, 'updatedAt' | 'updatedBy'>>
+): Promise<{ success: boolean; error?: string; content?: SiteContent }> {
+  if (!isFirebaseConfigured || !db) {
+    return {
+      success: false,
+      error: 'Firebase is not configured yet. Add your VITE_FIREBASE_* values to .env.local.',
     };
+  }
+  const uid = auth?.currentUser?.uid;
+  if (!uid) {
+    return {
+      success: false,
+      error: 'Please sign in with Google as an authorized admin to update site content.',
+    };
+  }
 
-    currentContent = newContent;
-    try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(newContent));
-    } catch {
-      // Ignore quota
+  // Ensure we merge against the latest saved document if initial fetch has not succeeded yet
+  if (!initialFetchSucceeded) {
+    await fetchInitialSiteContent();
+  }
+
+  const nextFields: Record<string, string> = {};
+  let updatedCount = 0;
+
+  for (const field of SITE_CONTENT_FIELDS) {
+    const incoming = updates[field];
+    if (incoming !== undefined) {
+      if (typeof incoming !== 'string') {
+        return { success: false, error: `Invalid value provided for ${field}.` };
+      }
+      const maxLen = SITE_CONTENT_MAX_LENGTHS[field];
+      const cleaned = incoming.length > maxLen ? incoming.slice(0, maxLen) : incoming;
+      if (field === 'heroName' && !cleaned.trim()) {
+        return { success: false, error: 'Hero name cannot be empty.' };
+      }
+      nextFields[field] = cleaned;
+      updatedCount++;
+    } else {
+      const existingVal = currentContent[field];
+      nextFields[field] =
+        typeof existingVal === 'string'
+          ? existingVal.slice(0, SITE_CONTENT_MAX_LENGTHS[field])
+          : DEFAULT_SITE_CONTENT[field];
     }
-    window.dispatchEvent(new CustomEvent(CONTENT_EVENT, { detail: newContent }));
+  }
 
-    // Sync to Firestore Cloud
-    const contentDocRef = doc(db, 'site_content', 'default');
-    await setDoc(contentDocRef, newContent, { merge: true });
+  if (updatedCount === 0) {
+    return { success: false, error: 'No editable content fields were provided.' };
+  }
 
-    return { success: true };
-  } catch (err: any) {
-    console.error('Failed to sync site content to Firestore', err);
-    return { success: false, error: err?.message || 'Failed to sync to cloud database.' };
+  const nextHeroName = nextFields.heroName.trim();
+  if (!nextHeroName) {
+    return { success: false, error: 'Hero name cannot be empty.' };
+  }
+  nextFields.heroName = nextHeroName;
+
+  const nextPayload = {
+    heroPrefix: nextFields.heroPrefix,
+    heroName: nextFields.heroName,
+    heroSubtitle: nextFields.heroSubtitle,
+    heroIntro: nextFields.heroIntro,
+    schoolName: nextFields.schoolName,
+    schoolLocation: nextFields.schoolLocation,
+    academicMilestone: nextFields.academicMilestone,
+    futureGoal: nextFields.futureGoal,
+    aboutStory: nextFields.aboutStory,
+    updatedAt: serverTimestamp(),
+    updatedBy: uid,
+  };
+
+  try {
+    await setDoc(doc(db, 'site_content', 'default'), nextPayload);
+    currentContent = { ...nextPayload };
+    initialFetchSucceeded = true;
+    window.dispatchEvent(new CustomEvent(CONTENT_EVENT, { detail: currentContent }));
+    return { success: true, content: currentContent };
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.WRITE, CONTENT_PATH);
+    } catch (wrapped) {
+      return {
+        success: false,
+        error:
+          wrapped instanceof Error
+            ? wrapped.message
+            : getUserFriendlyFirestoreError(err, 'Failed to sync to Firestore.'),
+      };
+    }
   }
 }

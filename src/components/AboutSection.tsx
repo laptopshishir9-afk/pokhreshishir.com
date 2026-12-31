@@ -1,12 +1,14 @@
 import React from 'react';
 import { motion } from 'motion/react';
 import { BookOpen, Code2, Hammer, Film, MapPin, GraduationCap, Sparkles, ArrowRight } from 'lucide-react';
+import { usePortfolioContent } from '../context/PortfolioContentContext';
 
 interface AboutSectionProps {
   onReadMore?: () => void;
 }
 
 export const AboutSection: React.FC<AboutSectionProps> = ({ onReadMore }) => {
+  const { profile, siteContent } = usePortfolioContent();
   const handleReadMoreClick = () => {
     if (onReadMore) {
       onReadMore();
@@ -83,22 +85,22 @@ export const AboutSection: React.FC<AboutSectionProps> = ({ onReadMore }) => {
             <div>
               {/* The exact requested human student text */}
               <p className="text-base sm:text-lg text-slate-800 leading-relaxed font-normal">
-                I enjoy learning new things and trying something different every day. I like building things, creating websites, learning coding, editing videos, and improving my skills alongside my studies. I also practice handwriting and enjoy using my free time to learn and create.
+                {siteContent.aboutStory}
               </p>
 
               {/* Honest reflection on student stage */}
               <p className="text-sm sm:text-base text-slate-700 leading-relaxed mt-4 font-normal">
-                I am currently in Class 11 studying Computer Science at Everest English Boarding Secondary School in Butwal, Nepal. Instead of waiting for the future, I use my present days to explore programming languages, experiment with web design, and practice disciplines like neat handwriting and video editing.
+                I am currently in Class 11 studying Computer Science at {siteContent.schoolName} in {siteContent.schoolLocation || profile.location}. Instead of waiting for the future, I use my present days to explore programming languages, experiment with web design, and practice disciplines like neat handwriting and video editing.
               </p>
 
               <div className="mt-8 pt-6 border-t border-sky-200/80 flex flex-wrap gap-3 text-xs font-semibold text-slate-700">
                 <span className="flex items-center gap-1.5 bg-white px-3.5 py-2 rounded-xl border border-sky-200 text-blue-950 shadow-2xs">
                   <MapPin className="w-4 h-4 text-blue-600" />
-                  Rupandehi, Butwal-13, Jitgadhi, Nepal
+                  {profile.location}
                 </span>
                 <span className="flex items-center gap-1.5 bg-white px-3.5 py-2 rounded-xl border border-amber-200 text-amber-950 shadow-2xs">
                   <GraduationCap className="w-4 h-4 text-amber-600" />
-                  Everest English Boarding Secondary School
+                  {siteContent.schoolName}
                 </span>
               </div>
             </div>

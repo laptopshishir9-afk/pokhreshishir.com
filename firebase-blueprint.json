@@ -1,67 +1,342 @@
 {
   "entities": {
-    "SiteContent": {
-      "title": "SiteContent",
-      "description": "Customizable text content for Shishir Pokhrel's portfolio website",
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Allowlisted admin UID document created manually in Firebase Console",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "heroPrefix": { "type": "string" },
-        "heroName": { "type": "string" },
-        "heroSubtitle": { "type": "string" },
-        "heroIntro": { "type": "string" },
-        "schoolName": { "type": "string" },
-        "schoolLocation": { "type": "string" },
-        "academicMilestone": { "type": "string" },
-        "aboutStory": { "type": "string" },
-        "futureGoal": { "type": "string" },
-        "lastUpdated": { "type": "number" },
-        "updatedBy": { "type": "string" }
+        "role": { "type": "string", "enum": ["admin"], "maxLength": 16 }
       },
-      "required": ["heroName", "lastUpdated"]
+      "required": ["role"]
+    },
+    "ProfileSettings": {
+      "title": "ProfileSettings",
+      "description": "Portfolio owner profile details and Spark-safe photo/logo references (max 450000 per media field, combined photoUrl + schoolLogoUrl <= 900000 bytes, estimated profile document payload <= 950000 bytes)",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "headline": { "type": "string", "maxLength": 200 },
+        "bioShort": { "type": "string", "maxLength": 1000 },
+        "bioFull": { "type": "string", "maxLength": 8000 },
+        "location": { "type": "string", "maxLength": 200 },
+        "email": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^($|[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,})$",
+          "description": "Optional email address (empty or valid email format, 5–160 characters)"
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 450000,
+          "description": "HTTPS URL, safe /assets/ or ./assets/ path, or compressed JPEG/PNG/WebP base64 data URL (<= 450000 chars/bytes; combined with schoolLogoUrl <= 900000)"
+        },
+        "schoolLogoUrl": {
+          "type": "string",
+          "maxLength": 450000,
+          "description": "HTTPS URL, safe /assets/ or ./assets/ path, or compressed JPEG/PNG/WebP base64 data URL (<= 450000 chars/bytes; combined with photoUrl <= 900000)"
+        },
+        "futureGoal": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["name", "updatedAt", "updatedBy"]
+    },
+    "ThemeSettings": {
+      "title": "ThemeSettings",
+      "description": "Theme and global website metadata settings",
+      "type": "object",
+      "properties": {
+        "primaryColor": { "type": "string", "maxLength": 32 },
+        "accentColor": { "type": "string", "maxLength": 32 },
+        "mode": { "type": "string", "enum": ["light", "dark", "system"] },
+        "siteTitle": { "type": "string", "maxLength": 120 },
+        "siteDescription": { "type": "string", "maxLength": 320 },
+        "showAdminNavLink": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["mode", "updatedAt", "updatedBy"]
+    },
+    "SiteContent": {
+      "title": "SiteContent",
+      "description": "Customizable portfolio text content",
+      "type": "object",
+      "properties": {
+        "heroPrefix": { "type": "string", "maxLength": 60 },
+        "heroName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "heroSubtitle": { "type": "string", "maxLength": 200 },
+        "heroIntro": { "type": "string", "maxLength": 1500 },
+        "schoolName": { "type": "string", "maxLength": 200 },
+        "schoolLocation": { "type": "string", "maxLength": 200 },
+        "academicMilestone": { "type": "string", "maxLength": 200 },
+        "aboutStory": { "type": "string", "maxLength": 5000 },
+        "futureGoal": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["heroName", "updatedAt", "updatedBy"]
     },
     "SiteMedia": {
       "title": "SiteMedia",
-      "description": "Uploaded profile photo and college logo URLs/data",
+      "description": "Profile photo and college logo references (URL, safe /assets/ path, or compressed JPEG/PNG/WebP data URL <= 450000 each, combined ownerPhoto + collegeLogo <= 900000; no Firebase Storage)",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "ownerPhoto": { "type": "string" },
-        "collegeLogo": { "type": "string" },
-        "lastUpdated": { "type": "number" },
-        "updatedBy": { "type": "string" }
+        "ownerPhoto": {
+          "type": "string",
+          "maxLength": 450000,
+          "description": "HTTPS URL, safe /assets/ or ./assets/ path, or compressed JPEG/PNG/WebP base64 data URL (<= 450000 chars/bytes; combined with collegeLogo <= 900000)"
+        },
+        "collegeLogo": {
+          "type": "string",
+          "maxLength": 450000,
+          "description": "HTTPS URL, safe /assets/ or ./assets/ path, or compressed JPEG/PNG/WebP base64 data URL (<= 450000 chars/bytes; combined with ownerPhoto <= 900000)"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
       },
-      "required": ["lastUpdated"]
+      "required": ["updatedAt", "updatedBy"]
+    },
+    "EducationItem": {
+      "title": "EducationItem",
+      "description": "Education record displayed on portfolio",
+      "type": "object",
+      "properties": {
+        "institution": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "level": { "type": "string", "maxLength": 100 },
+        "faculty": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 200 },
+        "period": { "type": "string", "maxLength": 64 },
+        "milestone": { "type": "string", "maxLength": 200 },
+        "subjects": { "type": "array" },
+        "logoUrl": { "type": "string", "maxLength": 850000 },
+        "order": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["institution", "order", "updatedAt"]
+    },
+    "SkillItem": {
+      "title": "SkillItem",
+      "description": "Skill entry displayed on portfolio",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["basic", "learning", "creative", "tools"] },
+        "tag": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 500 },
+        "order": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "order", "updatedAt"]
+    },
+    "HobbyItem": {
+      "title": "HobbyItem",
+      "description": "Hobby item displayed on portfolio",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "icon": { "type": "string", "maxLength": 60 },
+        "shortDesc": { "type": "string", "maxLength": 400 },
+        "tags": { "type": "array" },
+        "order": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "order", "updatedAt"]
+    },
+    "SocialLinkItem": {
+      "title": "SocialLinkItem",
+      "description": "Social media profile link",
+      "type": "object",
+      "properties": {
+        "platform": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "label": { "type": "string", "maxLength": 80 },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "^(https://[^\\s<>\"']+|mailto:[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,})$"
+        },
+        "order": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "visible": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["platform", "url", "order", "visible", "updatedAt"]
+    },
+    "ProjectItem": {
+      "title": "ProjectItem",
+      "description": "Portfolio project showcase item",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["Coming Soon", "In Progress", "Completed"] },
+        "description": { "type": "string", "maxLength": 2000 },
+        "techStack": { "type": "array" },
+        "liveUrl": { "type": "string", "maxLength": 500, "pattern": "^($|https://[^\\s<>\"']+)$" },
+        "repoUrl": { "type": "string", "maxLength": 500, "pattern": "^($|https://[^\\s<>\"']+)$" },
+        "imageUrl": { "type": "string", "maxLength": 850000 },
+        "order": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "featured": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "status", "order", "featured", "updatedAt"]
+    },
+    "CertificateItem": {
+      "title": "CertificateItem",
+      "description": "Certificate or achievement record",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "issuer": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "issueDate": { "type": "string", "maxLength": 40 },
+        "credentialUrl": { "type": "string", "maxLength": 500, "pattern": "^($|https://[^\\s<>\"']+)$" },
+        "imageUrl": { "type": "string", "maxLength": 850000 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "order": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "issuer", "order", "updatedAt"]
+    },
+    "ServiceItem": {
+      "title": "ServiceItem",
+      "description": "Freelance service and pricing package",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "priceLabel": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "currency": { "type": "string", "maxLength": 10 },
+        "deliveryTime": { "type": "string", "maxLength": 64 },
+        "features": { "type": "array" },
+        "active": { "type": "boolean" },
+        "order": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "priceLabel", "active", "order", "updatedAt"]
     },
     "VisitorMessage": {
       "title": "VisitorMessage",
-      "description": "Visitor contact inquiries sent from the website",
+      "description": "Contact form message (PII — admin read/update/delete only)",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "email": { "type": "string" },
-        "subject": { "type": "string" },
-        "message": { "type": "string" },
-        "timestamp": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^($|[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,})$",
+          "description": "Optional email address (empty or valid email format, 5–160 characters)"
+        },
+        "subject": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" },
         "read": { "type": "boolean" },
         "replied": { "type": "boolean" }
       },
-      "required": ["name", "email", "message", "timestamp"]
+      "required": ["name", "email", "subject", "message", "createdAt", "read", "replied"]
+    },
+    "InquiryItem": {
+      "title": "InquiryItem",
+      "description": "Structured visitor inquiry (PII — admin read/update/delete only)",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$"
+        },
+        "subject": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["new", "read", "replied", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Website/service order submitted by a client (PII — admin read/update/delete only)",
+      "type": "object",
+      "properties": {
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "clientEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$"
+        },
+        "serviceId": { "type": "string", "minLength": 1, "pattern": "^[a-zA-Z0-9_-]+$", "maxLength": 128 },
+        "serviceTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "budgetLabel": { "type": "string", "maxLength": 64 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "in_progress", "completed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clientName", "clientEmail", "serviceId", "serviceTitle", "details", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
+    "/admins/{adminUid}": {
+      "schema": "AdminUser",
+      "description": "Verified admin UID allowlist managed exclusively in Firebase Console"
+    },
+    "/site_settings/{settingId}": {
+      "schema": "ProfileSettings",
+      "description": "Profile (`profile` -> ProfileSettings, max 450000 per media field, combined <= 900000, estimated document payload <= 950000 bytes) and theme (`theme` -> ThemeSettings) configuration documents"
+    },
+    "/site_settings/theme": {
+      "schema": "ThemeSettings",
+      "description": "Theme and global website metadata settings document"
+    },
     "/site_content/{contentId}": {
       "schema": "SiteContent",
-      "description": "Global website text configuration synchronized across all devices"
+      "description": "Editable public portfolio copy"
     },
     "/site_media/{mediaId}": {
       "schema": "SiteMedia",
-      "description": "Global website media assets synchronized across all devices"
+      "description": "Profile photo and college logo references (URL, safe /assets/ path, or compressed JPEG/PNG/WebP base64 <= 450000 each, combined <= 900000)"
+    },
+    "/education/{itemId}": {
+      "schema": "EducationItem",
+      "description": "Public education entries"
+    },
+    "/skills/{itemId}": {
+      "schema": "SkillItem",
+      "description": "Public skills entries"
+    },
+    "/hobbies/{itemId}": {
+      "schema": "HobbyItem",
+      "description": "Public hobbies entries"
+    },
+    "/social_links/{itemId}": {
+      "schema": "SocialLinkItem",
+      "description": "Public social media links"
+    },
+    "/projects/{itemId}": {
+      "schema": "ProjectItem",
+      "description": "Public project showcase items"
+    },
+    "/certificates/{itemId}": {
+      "schema": "CertificateItem",
+      "description": "Public certificates and achievements"
+    },
+    "/services/{itemId}": {
+      "schema": "ServiceItem",
+      "description": "Public freelance services and pricing"
     },
     "/visitor_messages/{messageId}": {
       "schema": "VisitorMessage",
-      "description": "Inquiries sent by visitors to Shishir Pokhrel"
+      "description": "Contact form messages (public create, admin-only read/update/delete)"
+    },
+    "/inquiries/{inquiryId}": {
+      "schema": "InquiryItem",
+      "description": "Structured inquiries (public create, admin-only read/update/delete)"
+    },
+    "/orders/{orderId}": {
+      "schema": "OrderItem",
+      "description": "Website/service orders (public create, admin-only read/update/delete)"
     }
   }
 }

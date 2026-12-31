@@ -1,6 +1,9 @@
-// Centralized visitor message storage and owner single-seat access manager.
-// Integrated with Firebase Firestore so messages submitted from any visitor anywhere in the world
-// are synced in real time to Shishir's Seat Admin across all devices (Mobile & Laptop).
+// Visitor messages service backed by Cloud Firestore (`visitor_messages`).
+// SECURITY:
+// - All hardcoded admin passwords and localStorage/sessionStorage auth tokens have been removed.
+// - Visitors may only CREATE validated messages (enforced by Firestore Security Rules).
+// - Reading, updating, and deleting messages requires an authorized Firebase Admin session
+//   verified against `/admins/{uid}` in Firestore Security Rules.
 
 import {
   db,
@@ -10,358 +13,205 @@ import {
   onSnapshot,
   deleteDoc,
   updateDoc,
+  query,
+  orderBy,
+  limit,
+  serverTimestamp,
+  isFirebaseConfigured,
+  Timestamp,
 } from './firebase';
+import {
+  OperationType,
+  getUserFriendlyFirestoreError,
+  handleFirestoreError,
+} from './firestoreErrors';
 
 export interface VisitorMessage {
   id: string;
   name: string;
   email: string;
-  subject?: string;
+  subject: string;
   message: string;
-  timestamp: number;
+  createdAt?: Timestamp | number | null;
   read: boolean;
-  replied?: boolean;
+  replied: boolean;
 }
 
-const STORAGE_KEY = 'shishir_portfolio_visitor_messages';
-const ADMIN_PASSWORD_KEY = 'shishir_secret_admin_password';
-const AUTH_SESSION_KEY = 'shishir_admin_authenticated';
-const DEVICE_OWNER_TOKEN_KEY = 'shishir_device_owner_token';
-const FAILED_ATTEMPTS_KEY = 'shishir_seat_failed_attempts';
-const DEVICE_BLOCKED_KEY = 'shishir_seat_device_blocked';
+const COLLECTION_NAME = 'visitor_messages';
 
-// Listeners for real-time reactivity
-type Listener = (messages: VisitorMessage[]) => void;
-const listeners: Listener[] = [];
-let firestoreMessagesInitialized = false;
-
-function getStoredMessages(): VisitorMessage[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    return JSON.parse(raw);
-  } catch (err) {
-    console.error('Failed to parse visitor messages from localStorage', err);
-    return [];
+export function formatMessageTimestamp(
+  value: Timestamp | { seconds: number } | number | null | undefined
+): string {
+  if (!value) return 'Just now';
+  if (typeof value === 'number') {
+    return new Date(value).toLocaleString();
   }
-}
-
-function setStoredMessages(messages: VisitorMessage[]): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(messages));
-    notifyListeners(messages);
-  } catch (err) {
-    console.error('Failed to save visitor messages to localStorage', err);
+  if (value instanceof Timestamp) {
+    return value.toDate().toLocaleString();
   }
-}
-
-function notifyListeners(messages: VisitorMessage[]): void {
-  listeners.forEach((listener) => {
-    try {
-      listener(messages);
-    } catch (e) {
-      console.error('Error notifying message listener', e);
-    }
-  });
-}
-
-function initFirestoreMessagesSync() {
-  if (firestoreMessagesInitialized || typeof window === 'undefined') return;
-  firestoreMessagesInitialized = true;
-
-  try {
-    const messagesCol = collection(db, 'visitor_messages');
-    onSnapshot(
-      messagesCol,
-      (snapshot) => {
-        const cloudMessages: VisitorMessage[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as VisitorMessage;
-          if (data && data.name) {
-            cloudMessages.push({
-              ...data,
-              id: docSnap.id,
-            });
-          }
-        });
-
-        if (cloudMessages.length > 0) {
-          // Sort newest first
-          cloudMessages.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-          setStoredMessages(cloudMessages);
-        }
-      },
-      (err) => {
-        console.warn('Firestore messages listener note:', err);
-      }
-    );
-  } catch (err) {
-    console.error('Failed to initialize Firestore message sync', err);
+  if (typeof value === 'object' && 'seconds' in value && typeof value.seconds === 'number') {
+    return new Date(value.seconds * 1000).toLocaleString();
   }
+  return 'Just now';
 }
 
-if (typeof window !== 'undefined') {
-  initFirestoreMessagesSync();
-}
-
-export function subscribeVisitorMessages(listener: Listener): () => void {
-  listeners.push(listener);
-  listener(getStoredMessages());
-  return () => {
-    const index = listeners.indexOf(listener);
-    if (index !== -1) {
-      listeners.splice(index, 1);
-    }
-  };
-}
-
+/**
+ * Public create: anyone visiting the portfolio can submit a contact inquiry.
+ * Strict field keys, types, and length limits match `firestore.rules`.
+ */
 export async function saveVisitorMessage(msg: {
   name: string;
   email: string;
   subject?: string;
   message: string;
-}): Promise<{ success: boolean; messageId: string }> {
-  const current = getStoredMessages();
-  const id = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const newMessage: VisitorMessage = {
-    id,
-    name: msg.name.trim(),
-    email: msg.email.trim(),
-    subject: msg.subject?.trim() || 'General Inquiry',
-    message: msg.message.trim(),
-    timestamp: Date.now(),
-    read: false,
-    replied: false,
-  };
+}): Promise<{ success: boolean; messageId?: string; error?: string }> {
+  const cleanName = msg.name.trim();
+  const cleanEmail = msg.email.trim();
+  const cleanSubject = (msg.subject?.trim() || 'General Inquiry').slice(0, 160);
+  const cleanMessage = msg.message.trim();
 
-  setStoredMessages([newMessage, ...current]);
-
-  // Sync to Firestore
-  try {
-    const msgDocRef = doc(db, 'visitor_messages', id);
-    await setDoc(msgDocRef, newMessage);
-  } catch (err) {
-    console.warn('Saved locally, Firestore sync queued', err);
+  if (!cleanName || cleanName.length > 120) {
+    return { success: false, error: 'Please enter a valid name (1–120 characters).' };
+  }
+  const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+  if (cleanEmail && (cleanEmail.length < 5 || cleanEmail.length > 160 || !emailRegex.test(cleanEmail))) {
+    return { success: false, error: 'Please enter a valid email address or leave it blank.' };
+  }
+  if (!cleanMessage || cleanMessage.length > 4000) {
+    return { success: false, error: 'Please enter a message (1–4000 characters).' };
   }
 
-  return { success: true, messageId: newMessage.id };
-}
+  if (!isFirebaseConfigured || !db) {
+    return {
+      success: false,
+      error:
+        'Firebase is not connected yet. Please add your Web App config to .env.local, or use the Email button below.',
+    };
+  }
 
-export async function markMessageAsRead(messageId: string): Promise<void> {
-  const current = getStoredMessages();
-  const updated = current.map((m) =>
-    m.id === messageId ? { ...m, read: true } : m
-  );
-  setStoredMessages(updated);
+  const id = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+  const path = `${COLLECTION_NAME}/${id}`;
 
   try {
-    const msgDocRef = doc(db, 'visitor_messages', messageId);
-    await updateDoc(msgDocRef, { read: true });
-  } catch {
-    // Ignore
+    await setDoc(doc(db, COLLECTION_NAME, id), {
+      name: cleanName,
+      email: cleanEmail,
+      subject: cleanSubject,
+      message: cleanMessage,
+      createdAt: serverTimestamp(),
+      read: false,
+      replied: false,
+    });
+    return { success: true, messageId: id };
+  } catch (error) {
+    console.error('Failed to submit visitor message:', {
+      code:
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : undefined,
+    });
+    const message = getUserFriendlyFirestoreError(
+      error,
+      'Could not send message. Please check your connection or use the Email option.'
+    );
+    return { success: false, error: message };
+  }
+}
+
+/**
+ * Admin-only real-time listener. Call ONLY after verifying `status === 'authorized_admin'`.
+ */
+export function subscribeAdminVisitorMessages(
+  onUpdate: (messages: VisitorMessage[]) => void,
+  onError?: (error: Error) => void,
+  maxItems = 50
+): () => void {
+  if (!isFirebaseConfigured || !db) {
+    onUpdate([]);
+    return () => {};
+  }
+
+  const clampedLimit = Math.max(
+    1,
+    Math.min(Math.floor(Number.isFinite(maxItems) ? maxItems : 50), 100)
+  );
+  const messagesQuery = query(
+    collection(db, COLLECTION_NAME),
+    orderBy('createdAt', 'desc'),
+    limit(clampedLimit)
+  );
+
+  return onSnapshot(
+    messagesQuery,
+    (snapshot) => {
+      const list: VisitorMessage[] = snapshot.docs.map((docSnap) => {
+        const data = docSnap.data() as Omit<VisitorMessage, 'id'>;
+        return {
+          id: docSnap.id,
+          name: data.name || '',
+          email: data.email || '',
+          subject: data.subject || 'General Inquiry',
+          message: data.message || '',
+          createdAt: data.createdAt ?? null,
+          read: Boolean(data.read),
+          replied: Boolean(data.replied),
+        };
+      });
+      onUpdate(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, COLLECTION_NAME);
+      } catch (wrapped) {
+        if (onError) {
+          onError(
+            new Error(
+              wrapped instanceof Error
+                ? wrapped.message
+                : getUserFriendlyFirestoreError(
+                    error,
+                    'Unable to load visitor messages right now.'
+                  )
+            )
+          );
+        }
+      }
+    }
+  );
+}
+
+export async function toggleMessageRead(
+  messageId: string,
+  nextRead: boolean
+): Promise<void> {
+  if (!db) throw new Error('Firebase is not configured yet.');
+  const path = `${COLLECTION_NAME}/${messageId}`;
+  try {
+    await updateDoc(doc(db, COLLECTION_NAME, messageId), { read: nextRead });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
 export async function markMessageAsReplied(messageId: string): Promise<void> {
-  const current = getStoredMessages();
-  const updated = current.map((m) =>
-    m.id === messageId ? { ...m, replied: true, read: true } : m
-  );
-  setStoredMessages(updated);
-
+  if (!db) throw new Error('Firebase is not configured yet.');
+  const path = `${COLLECTION_NAME}/${messageId}`;
   try {
-    const msgDocRef = doc(db, 'visitor_messages', messageId);
-    await updateDoc(msgDocRef, { replied: true, read: true });
-  } catch {
-    // Ignore
+    await updateDoc(doc(db, COLLECTION_NAME, messageId), {
+      replied: true,
+      read: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
 export async function deleteVisitorMessage(messageId: string): Promise<void> {
-  const current = getStoredMessages();
-  const updated = current.filter((m) => m.id !== messageId);
-  setStoredMessages(updated);
-
+  if (!db) throw new Error('Firebase is not configured yet.');
+  const path = `${COLLECTION_NAME}/${messageId}`;
   try {
-    const msgDocRef = doc(db, 'visitor_messages', messageId);
-    await deleteDoc(msgDocRef);
-  } catch {
-    // Ignore
+    await deleteDoc(doc(db, COLLECTION_NAME, messageId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
-}
-
-export function clearAllMessages(): void {
-  setStoredMessages([]);
-}
-
-export function getUnreadMessagesCount(): number {
-  return getStoredMessages().filter((m) => !m.read).length;
-}
-
-export function getAllMessages(): VisitorMessage[] {
-  return getStoredMessages();
-}
-
-export const getVisitorMessages = getAllMessages;
-
-export function toggleMessageRead(messageId: string): void {
-  const current = getStoredMessages();
-  const updated = current.map((m) =>
-    m.id === messageId ? { ...m, read: !m.read } : m
-  );
-  setStoredMessages(updated);
-
-  const target = updated.find((m) => m.id === messageId);
-  if (target) {
-    try {
-      const msgDocRef = doc(db, 'visitor_messages', messageId);
-      updateDoc(msgDocRef, { read: target.read }).catch(() => {});
-    } catch {
-      // Ignore
-    }
-  }
-}
-
-export function setupFirstTimeSecretPassword(newPassword: string): boolean {
-  if (typeof window === 'undefined') return false;
-  const cleanPass = newPassword.trim();
-  if (cleanPass.length < 3) return false;
-
-  try {
-    localStorage.setItem(ADMIN_PASSWORD_KEY, cleanPass);
-    sessionStorage.setItem(AUTH_SESSION_KEY, 'true');
-    return true;
-  } catch (err) {
-    console.error('Failed to set secret password', err);
-    return false;
-  }
-}
-
-// -------------------------------------------------------------
-// SINGLE SEAT AUTHENTICATION (RESTRICTED TO laptopshishir9@gmail.com)
-// -------------------------------------------------------------
-
-export const AUTHORIZED_OWNER_EMAIL = 'laptopshishir9@gmail.com';
-export const MASTER_SECRET_PASSWORD = 'Shishir@2010';
-
-export function isAuthorizedOwnerEmail(email: string): boolean {
-  const clean = email.trim().toLowerCase();
-  return (
-    clean === 'laptopshishir9@gmail.com' ||
-    clean === 'laptopshishir9' ||
-    clean === 'laptopshishir' ||
-    clean === 'laptopshishir@gmail.com'
-  );
-}
-
-export function hasAdminPasswordSet(): boolean {
-  return true;
-}
-
-export function isDeviceBlocked(): boolean {
-  if (typeof window === 'undefined') return false;
-  return localStorage.getItem(DEVICE_BLOCKED_KEY) === 'true';
-}
-
-export function checkIsAuthenticated(): boolean {
-  if (typeof window === 'undefined') return false;
-  const isSessionAuth = sessionStorage.getItem(AUTH_SESSION_KEY) === 'true';
-  const isDeviceAuth =
-    localStorage.getItem(DEVICE_OWNER_TOKEN_KEY) === 'authorized_owner_laptopshishir9';
-  return isSessionAuth || isDeviceAuth;
-}
-
-export function loginSingleSeat(
-  enteredPasswordOrEmail: string,
-  optionalPassword?: string
-): { success: boolean; error?: string } {
-  if (typeof window === 'undefined') {
-    return { success: false, error: 'Browser environment required.' };
-  }
-
-  if (isDeviceBlocked()) {
-    return {
-      success: false,
-      error: 'Access Blocked: Security lockout triggered on this device. Single Owner Seat is protected.',
-    };
-  }
-
-  let email = '';
-  let password = '';
-
-  if (optionalPassword !== undefined) {
-    email = enteredPasswordOrEmail.trim();
-    password = optionalPassword.trim();
-  } else {
-    password = enteredPasswordOrEmail.trim();
-  }
-
-  if (email && !isAuthorizedOwnerEmail(email)) {
-    return {
-      success: false,
-      error: `Access Denied: Seat admin is strictly reserved for ${AUTHORIZED_OWNER_EMAIL}.`,
-    };
-  }
-
-  const storedPassword = localStorage.getItem(ADMIN_PASSWORD_KEY);
-  const matchesCustom = storedPassword && password === storedPassword.trim();
-  const matchesMaster = password === MASTER_SECRET_PASSWORD;
-
-  if (matchesCustom || matchesMaster) {
-    localStorage.removeItem(FAILED_ATTEMPTS_KEY);
-    sessionStorage.setItem(AUTH_SESSION_KEY, 'true');
-    localStorage.setItem(DEVICE_OWNER_TOKEN_KEY, 'authorized_owner_laptopshishir9');
-    return { success: true };
-  }
-
-  const currentAttempts =
-    parseInt(localStorage.getItem(FAILED_ATTEMPTS_KEY) || '0', 10) + 1;
-  localStorage.setItem(FAILED_ATTEMPTS_KEY, currentAttempts.toString());
-
-  if (currentAttempts >= 3) {
-    localStorage.setItem(DEVICE_BLOCKED_KEY, 'true');
-    return {
-      success: false,
-      error: 'Too many failed attempts! Access to Single Owner Seat is now locked on this device.',
-    };
-  }
-
-  return {
-    success: false,
-    error: `Incorrect credentials. Access denied (${3 - currentAttempts} attempts remaining).`,
-  };
-}
-
-export function updateSecretPassword(
-  oldPassword: string,
-  newPassword: string
-): { success: boolean; error?: string } {
-  const cleanOld = oldPassword.trim();
-  const storedPassword = localStorage.getItem(ADMIN_PASSWORD_KEY);
-
-  const isOldValid =
-    (storedPassword && cleanOld === storedPassword.trim()) ||
-    cleanOld === MASTER_SECRET_PASSWORD;
-
-  if (!isOldValid) {
-    return { success: false, error: 'Current secret password does not match.' };
-  }
-
-  if (newPassword.trim().length < 3) {
-    return { success: false, error: 'New password must be at least 3 characters long.' };
-  }
-
-  try {
-    localStorage.setItem(ADMIN_PASSWORD_KEY, newPassword.trim());
-    return { success: true };
-  } catch {
-    return { success: false, error: 'Failed to save updated password.' };
-  }
-}
-
-export function logoutSingleSeat(): void {
-  sessionStorage.removeItem(AUTH_SESSION_KEY);
-  localStorage.removeItem(DEVICE_OWNER_TOKEN_KEY);
 }

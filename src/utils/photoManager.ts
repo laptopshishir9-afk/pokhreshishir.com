@@ -1,16 +1,36 @@
-// Photo and College Logo manager integrated with Firebase Firestore.
-// Ensures that whenever Shishir updates his photo or college logo in Seat Admin,
-// it instantly synchronizes across ALL devices (Mobile phones, tablets, laptops) in real-time.
+// Photo and School Logo manager using Cloud Firestore (`site_media/default`)
+// plus existing bundled static assets in `public/assets/`.
+// Spark-plan compatible: does NOT use Firebase Storage.
+// SECURITY:
+// - Writes require an authenticated admin session verified by Firestore Security Rules.
+// - Never falls back to hardcoded passwords or localStorage-only "admin" auth.
 
-import { db, doc, getDoc, setDoc, onSnapshot } from './firebase';
+import {
+  auth,
+  db,
+  doc,
+  getDoc,
+  setDoc,
+  serverTimestamp,
+  isFirebaseConfigured,
+} from './firebase';
+import {
+  OperationType,
+  getUserFriendlyFirestoreError,
+  handleFirestoreError,
+} from './firestoreErrors';
+import {
+  MAX_COMBINED_MEDIA_BYTES,
+  MAX_DUAL_MEDIA_FIELD_LENGTH,
+  getUtf8ByteLength,
+} from './imageOptimizer';
 
-const STORAGE_KEY = 'shishir_real_profile_photo';
 const EVENT_NAME = 'shishir_photo_updated';
-
-const SCHOOL_LOGO_KEY = 'shishir_school_logo_data';
 const SCHOOL_LOGO_EVENT = 'shishir_school_logo_updated';
+const MEDIA_PATH = 'site_media/default';
+const MAX_MEDIA_VALUE_LENGTH = MAX_DUAL_MEDIA_FIELD_LENGTH;
 
-// Universal relative paths that work on GitHub Pages, preview and production
+// Universal relative paths that work on GitHub Pages, preview, and production
 const baseUrl =
   typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL
     ? import.meta.env.BASE_URL
@@ -37,21 +57,12 @@ export const DEFAULT_COLLEGE_LOGO_PATHS = [
   'assets/college-logo.png',
 ];
 
-// In-memory caches for fast, zero-latency synchronous access
+// In-memory cache only (populated from Firestore `site_media/default` when configured)
 let cachedProfilePhoto: string | null = null;
 let cachedSchoolLogo: string | null = null;
+let initialFetchSucceeded = false;
+let inFlightMediaFetch: Promise<boolean> | null = null;
 
-// Populate initial cache from localStorage if available
-if (typeof window !== 'undefined') {
-  try {
-    cachedProfilePhoto = localStorage.getItem(STORAGE_KEY);
-    cachedSchoolLogo = localStorage.getItem(SCHOOL_LOGO_KEY);
-  } catch {
-    // Ignore storage issues
-  }
-}
-
-// Active subscribers
 const photoSubscribers = new Set<(url: string | null) => void>();
 const logoSubscribers = new Set<(url: string | null) => void>();
 
@@ -77,119 +88,65 @@ function notifyLogoSubscribers(url: string | null) {
   });
 }
 
-let firestoreInitialized = false;
+const SAFE_MEDIA_REGEX =
+  /^(https:\/\/[^\s<>"']+|data:image\/(jpeg|png|webp);base64,.+)$/;
+const SAFE_ASSET_PATH_REGEX = /^\.?\/assets\/[a-zA-Z0-9._\-/]+$/;
+const ASSET_TRAVERSAL_REGEX = /\/\.\.(\/|$)/;
 
-// Initialize real-time cross-device sync via Firestore
-function initFirestoreSync() {
-  if (firestoreInitialized || typeof window === 'undefined') return;
-  firestoreInitialized = true;
-
-  try {
-    // 1. Real-time listener on site_media/default (canonical collection document)
-    const defaultDocRef = doc(db, 'site_media', 'default');
-    onSnapshot(
-      defaultDocRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data();
-          if (data) {
-            // Profile photo from cloud
-            const cloudPhoto = data.ownerPhoto || data.photoUrl;
-            if (cloudPhoto && cloudPhoto !== cachedProfilePhoto) {
-              try {
-                localStorage.setItem(STORAGE_KEY, cloudPhoto);
-              } catch {
-                // Ignore quota
-              }
-              notifyPhotoSubscribers(cloudPhoto);
-              window.dispatchEvent(
-                new CustomEvent(EVENT_NAME, { detail: cloudPhoto })
-              );
-            }
-
-            // College logo from cloud
-            const cloudLogo = data.collegeLogo || data.logoUrl;
-            if (cloudLogo && cloudLogo !== cachedSchoolLogo) {
-              try {
-                localStorage.setItem(SCHOOL_LOGO_KEY, cloudLogo);
-              } catch {
-                // Ignore quota
-              }
-              notifyLogoSubscribers(cloudLogo);
-              window.dispatchEvent(
-                new CustomEvent(SCHOOL_LOGO_EVENT, { detail: cloudLogo })
-              );
-            }
-          }
-        }
-      },
-      (err) => {
-        console.warn('Firestore real-time default media listener note:', err);
-      }
-    );
-
-    // 2. Real-time listener on site_media/profile_photo for backward compatibility
-    const photoDocRef = doc(db, 'site_media', 'profile_photo');
-    onSnapshot(
-      photoDocRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data();
-          const cloudPhoto = data?.photoUrl || data?.ownerPhoto;
-          if (cloudPhoto && cloudPhoto !== cachedProfilePhoto) {
-            try {
-              localStorage.setItem(STORAGE_KEY, cloudPhoto);
-            } catch {
-              // Ignore quota
-            }
-            notifyPhotoSubscribers(cloudPhoto);
-            window.dispatchEvent(
-              new CustomEvent(EVENT_NAME, { detail: cloudPhoto })
-            );
-          }
-        }
-      },
-      (err) => {
-        console.warn('Firestore real-time profile_photo listener note:', err);
-      }
-    );
-
-    // 3. Fast initial fetch directly on launch so other devices get it immediately
-    getDoc(defaultDocRef)
-      .then((snap) => {
-        if (snap.exists()) {
-          const data = snap.data();
-          const cloudPhoto = data?.ownerPhoto || data?.photoUrl;
-          if (cloudPhoto) {
-            try {
-              localStorage.setItem(STORAGE_KEY, cloudPhoto);
-            } catch {
-              // Ignore
-            }
-            notifyPhotoSubscribers(cloudPhoto);
-          }
-          const cloudLogo = data?.collegeLogo || data?.logoUrl;
-          if (cloudLogo) {
-            try {
-              localStorage.setItem(SCHOOL_LOGO_KEY, cloudLogo);
-            } catch {
-              // Ignore
-            }
-            notifyLogoSubscribers(cloudLogo);
-          }
-        }
-      })
-      .catch((err) => {
-        console.warn('Initial Firestore media fetch note:', err);
-      });
-  } catch (err) {
-    console.error('Failed to initialize Firestore sync listeners', err);
+function isAllowedMediaValue(value: string): boolean {
+  if (!value) return true;
+  if (value.length > MAX_MEDIA_VALUE_LENGTH || getUtf8ByteLength(value) > MAX_MEDIA_VALUE_LENGTH) {
+    return false;
   }
+  if (SAFE_MEDIA_REGEX.test(value)) return true;
+  return SAFE_ASSET_PATH_REGEX.test(value) && !ASSET_TRAVERSAL_REGEX.test(value);
 }
 
-// Auto-run listener in browser
-if (typeof window !== 'undefined') {
-  initFirestoreSync();
+async function fetchMediaOnce(): Promise<boolean> {
+  if (initialFetchSucceeded) return true;
+  if (!isFirebaseConfigured || !db || typeof window === 'undefined') {
+    return false;
+  }
+  if (inFlightMediaFetch) {
+    return inFlightMediaFetch;
+  }
+
+  inFlightMediaFetch = (async () => {
+    try {
+      const snap = await getDoc(doc(db, 'site_media', 'default'));
+      if (snap.exists()) {
+        const data = snap.data() as { ownerPhoto?: string; collegeLogo?: string };
+        if (data.ownerPhoto && isAllowedMediaValue(data.ownerPhoto)) {
+          notifyPhotoSubscribers(data.ownerPhoto);
+          window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: data.ownerPhoto }));
+        }
+        if (data.collegeLogo && isAllowedMediaValue(data.collegeLogo)) {
+          notifyLogoSubscribers(data.collegeLogo);
+          window.dispatchEvent(new CustomEvent(SCHOOL_LOGO_EVENT, { detail: data.collegeLogo }));
+        }
+      }
+      initialFetchSucceeded = true;
+      return true;
+    } catch (err) {
+      console.warn(
+        'Firestore media fetch fell back to bundled assets:',
+        getUserFriendlyFirestoreError(err, 'Unable to load saved media.')
+      );
+      return false;
+    } finally {
+      inFlightMediaFetch = null;
+    }
+  })();
+
+  return inFlightMediaFetch;
+}
+
+export function retryMediaFetch(): Promise<boolean> {
+  return fetchMediaOnce();
+}
+
+if (typeof window !== 'undefined' && isFirebaseConfigured) {
+  void fetchMediaOnce();
 }
 
 // ---------------------------------------------------------------------------
@@ -197,88 +154,72 @@ if (typeof window !== 'undefined') {
 // ---------------------------------------------------------------------------
 
 export function getStoredProfilePhoto(): string | null {
-  if (cachedProfilePhoto) return cachedProfilePhoto;
-  if (typeof window === 'undefined') return null;
-  try {
-    return localStorage.getItem(STORAGE_KEY);
-  } catch {
-    return null;
-  }
+  return cachedProfilePhoto;
 }
 
 export async function saveStoredProfilePhoto(
-  dataUrl: string
+  value: string
 ): Promise<{ success: boolean; error?: string }> {
-  if (typeof window === 'undefined') {
-    return { success: false, error: 'Browser environment required.' };
+  if (!isFirebaseConfigured || !db) {
+    return {
+      success: false,
+      error: 'Firebase is not configured yet. Add your VITE_FIREBASE_* values to .env.local.',
+    };
+  }
+  const uid = auth?.currentUser?.uid;
+  if (!uid) {
+    return {
+      success: false,
+      error: 'Sign in with Google as an authorized admin before saving media.',
+    };
+  }
+  if (!isAllowedMediaValue(value)) {
+    return {
+      success: false,
+      error:
+        'Image must be a valid https:// URL, /assets/ path, or compressed JPEG/PNG/WebP under 450 KB so both images fit in Firestore.',
+    };
+  }
+  if (
+    cachedSchoolLogo &&
+    getUtf8ByteLength(value) + getUtf8ByteLength(cachedSchoolLogo) > MAX_COMBINED_MEDIA_BYTES
+  ) {
+    return {
+      success: false,
+      error: 'Combined profile photo and college logo size exceeds the safe Firestore document limit.',
+    };
   }
 
-  // 1. Immediately update local state for 0ms lag
   try {
-    localStorage.setItem(STORAGE_KEY, dataUrl);
-  } catch (err) {
-    console.warn('Local storage write warning', err);
-  }
-  notifyPhotoSubscribers(dataUrl);
-  window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: dataUrl }));
-
-  // 2. Persist to Firebase Firestore so all other devices (phone, laptop, visitors) update
-  try {
-    const defaultDocRef = doc(db, 'site_media', 'default');
-    const photoDocRef = doc(db, 'site_media', 'profile_photo');
-
-    await Promise.all([
-      setDoc(
-        defaultDocRef,
-        {
-          ownerPhoto: dataUrl,
-          lastUpdated: Date.now(),
-          updatedBy: 'laptopshishir9@gmail.com',
-        },
-        { merge: true }
-      ),
-      setDoc(
-        photoDocRef,
-        {
-          photoUrl: dataUrl,
-          updatedAt: Date.now(),
-          author: 'Shishir Pokhrel',
-        },
-        { merge: true }
-      ),
-    ]);
-
+    await setDoc(
+      doc(db, 'site_media', 'default'),
+      {
+        ownerPhoto: value,
+        updatedAt: serverTimestamp(),
+        updatedBy: uid,
+      },
+      { merge: true }
+    );
+    notifyPhotoSubscribers(value || null);
+    window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: value || null }));
     return { success: true };
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('Failed to sync profile photo to Firestore cloud', err);
-    return { success: false, error: message };
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.WRITE, MEDIA_PATH);
+    } catch (wrapped) {
+      return {
+        success: false,
+        error:
+          wrapped instanceof Error
+            ? wrapped.message
+            : getUserFriendlyFirestoreError(err, 'Failed to save photo.'),
+      };
+    }
   }
 }
 
-export async function removeStoredProfilePhoto(): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
-
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // Ignore
-  }
-  notifyPhotoSubscribers(null);
-  window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: null }));
-
-  try {
-    const defaultDocRef = doc(db, 'site_media', 'default');
-    const photoDocRef = doc(db, 'site_media', 'profile_photo');
-    await Promise.all([
-      setDoc(defaultDocRef, { ownerPhoto: '', lastUpdated: Date.now() }, { merge: true }),
-      setDoc(photoDocRef, { photoUrl: '', updatedAt: Date.now() }, { merge: true }),
-    ]);
-    return true;
-  } catch (err) {
-    console.error('Failed to clear photo in Firestore', err);
-    return false;
-  }
+export async function removeStoredProfilePhoto(): Promise<{ success: boolean; error?: string }> {
+  return saveStoredProfilePhoto('');
 }
 
 export function subscribeProfilePhoto(
@@ -288,33 +229,14 @@ export function subscribeProfilePhoto(
 
   photoSubscribers.add(callback);
 
-  // Trigger once immediately with current value (memory cache or localStorage)
-  const initial = getStoredProfilePhoto();
-  if (initial) {
-    callback(initial);
+  if (cachedProfilePhoto) {
+    callback(cachedProfilePhoto);
+  } else if (isFirebaseConfigured && !initialFetchSucceeded) {
+    void fetchMediaOnce();
   }
 
-  // Also query Firestore once to ensure this device hasn't missed any cloud update
-  const defaultDocRef = doc(db, 'site_media', 'default');
-  getDoc(defaultDocRef)
-    .then((snap) => {
-      if (snap.exists()) {
-        const cloudData = snap.data();
-        const cloudPhoto = cloudData?.ownerPhoto || cloudData?.photoUrl;
-        if (cloudPhoto) {
-          callback(cloudPhoto);
-          try {
-            localStorage.setItem(STORAGE_KEY, cloudPhoto);
-          } catch {
-            // Ignore
-          }
-        }
-      }
-    })
-    .catch(() => {});
-
   const handleUpdate = (e: Event) => {
-    const customEvent = e as CustomEvent<string>;
+    const customEvent = e as CustomEvent<string | null>;
     callback(customEvent.detail || null);
   };
 
@@ -331,85 +253,72 @@ export function subscribeProfilePhoto(
 // ---------------------------------------------------------------------------
 
 export function getStoredSchoolLogo(): string | null {
-  if (cachedSchoolLogo) return cachedSchoolLogo;
-  if (typeof window === 'undefined') return null;
-  try {
-    return localStorage.getItem(SCHOOL_LOGO_KEY);
-  } catch {
-    return null;
-  }
+  return cachedSchoolLogo;
 }
 
 export async function saveStoredSchoolLogo(
-  dataUrl: string
+  value: string
 ): Promise<{ success: boolean; error?: string }> {
-  if (typeof window === 'undefined') {
-    return { success: false, error: 'Browser environment required.' };
+  if (!isFirebaseConfigured || !db) {
+    return {
+      success: false,
+      error: 'Firebase is not configured yet. Add your VITE_FIREBASE_* values to .env.local.',
+    };
+  }
+  const uid = auth?.currentUser?.uid;
+  if (!uid) {
+    return {
+      success: false,
+      error: 'Sign in with Google as an authorized admin before saving media.',
+    };
+  }
+  if (!isAllowedMediaValue(value)) {
+    return {
+      success: false,
+      error:
+        'Logo must be a valid https:// URL or a compressed JPEG/PNG/WebP under 450 KB so both images fit in Firestore.',
+    };
+  }
+  if (
+    cachedProfilePhoto &&
+    getUtf8ByteLength(value) + getUtf8ByteLength(cachedProfilePhoto) > MAX_COMBINED_MEDIA_BYTES
+  ) {
+    return {
+      success: false,
+      error: 'Combined profile photo and college logo size exceeds the safe Firestore document limit.',
+    };
   }
 
   try {
-    localStorage.setItem(SCHOOL_LOGO_KEY, dataUrl);
-  } catch (err) {
-    console.warn('Local storage write warning', err);
-  }
-  notifyLogoSubscribers(dataUrl);
-  window.dispatchEvent(new CustomEvent(SCHOOL_LOGO_EVENT, { detail: dataUrl }));
-
-  try {
-    const defaultDocRef = doc(db, 'site_media', 'default');
-    const logoDocRef = doc(db, 'site_media', 'college_logo');
-
-    await Promise.all([
-      setDoc(
-        defaultDocRef,
-        {
-          collegeLogo: dataUrl,
-          logoUpdatedAt: Date.now(),
-        },
-        { merge: true }
-      ),
-      setDoc(
-        logoDocRef,
-        {
-          logoUrl: dataUrl,
-          updatedAt: Date.now(),
-          school: 'Everest English Boarding Secondary School',
-        },
-        { merge: true }
-      ),
-    ]);
-
+    await setDoc(
+      doc(db, 'site_media', 'default'),
+      {
+        collegeLogo: value,
+        updatedAt: serverTimestamp(),
+        updatedBy: uid,
+      },
+      { merge: true }
+    );
+    notifyLogoSubscribers(value || null);
+    window.dispatchEvent(new CustomEvent(SCHOOL_LOGO_EVENT, { detail: value || null }));
     return { success: true };
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error('Failed to sync college logo to Firestore cloud', err);
-    return { success: false, error: message };
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.WRITE, MEDIA_PATH);
+    } catch (wrapped) {
+      return {
+        success: false,
+        error:
+          wrapped instanceof Error
+            ? wrapped.message
+            : getUserFriendlyFirestoreError(err, 'Failed to save logo.'),
+      };
+    }
   }
 }
 
-export async function removeStoredSchoolLogo(): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
-
-  try {
-    localStorage.removeItem(SCHOOL_LOGO_KEY);
-  } catch {
-    // Ignore
-  }
-  notifyLogoSubscribers(null);
-  window.dispatchEvent(new CustomEvent(SCHOOL_LOGO_EVENT, { detail: null }));
-
-  try {
-    const defaultDocRef = doc(db, 'site_media', 'default');
-    const logoDocRef = doc(db, 'site_media', 'college_logo');
-    await Promise.all([
-      setDoc(defaultDocRef, { collegeLogo: '', logoUpdatedAt: Date.now() }, { merge: true }),
-      setDoc(logoDocRef, { logoUrl: '', updatedAt: Date.now() }, { merge: true }),
-    ]);
-    return true;
-  } catch (err) {
-    console.error('Failed to remove college logo in Firestore', err);
-    return false;
-  }
+export async function removeStoredSchoolLogo(): Promise<{ success: boolean; error?: string }> {
+  return saveStoredSchoolLogo('');
 }
 
 export function subscribeSchoolLogo(
@@ -419,32 +328,14 @@ export function subscribeSchoolLogo(
 
   logoSubscribers.add(callback);
 
-  const initial = getStoredSchoolLogo();
-  if (initial) {
-    callback(initial);
+  if (cachedSchoolLogo) {
+    callback(cachedSchoolLogo);
+  } else if (isFirebaseConfigured && !initialFetchSucceeded) {
+    void fetchMediaOnce();
   }
 
-  // Check Firestore
-  const defaultDocRef = doc(db, 'site_media', 'default');
-  getDoc(defaultDocRef)
-    .then((snap) => {
-      if (snap.exists()) {
-        const cloudData = snap.data();
-        const cloudLogo = cloudData?.collegeLogo || cloudData?.logoUrl;
-        if (cloudLogo) {
-          callback(cloudLogo);
-          try {
-            localStorage.setItem(SCHOOL_LOGO_KEY, cloudLogo);
-          } catch {
-            // Ignore
-          }
-        }
-      }
-    })
-    .catch(() => {});
-
   const handleUpdate = (e: Event) => {
-    const customEvent = e as CustomEvent<string>;
+    const customEvent = e as CustomEvent<string | null>;
     callback(customEvent.detail || null);
   };
 

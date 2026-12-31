@@ -1,22 +1,537 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Website Text Configuration (readable by everyone on all devices, writable by Shishir)
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Core Helpers
+    // -----------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Admin authorization requires a verified email AND an `/admins/{uid}` document
+    // with `role == 'admin'`. No UID is hardcoded or invented here; add your verified
+    // UID manually in Firebase Console. Clients cannot write to `/admins`.
+    function isAdmin() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isBoundedQuery(maxLimit) {
+      return request.query.limit is int &&
+        request.query.limit >= 1 &&
+        request.query.limit <= maxLimit;
+    }
+
+    function isSafeString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isRequiredString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isValidSortOrder(val) {
+      return val is number && val >= 0 && val <= 10000;
+    }
+
+    function isValidEmailFormat(val) {
+      return val is string &&
+        val.size() >= 5 &&
+        val.size() <= 160 &&
+        val.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isOptionalEmail(val) {
+      return val is string && (val.size() == 0 || isValidEmailFormat(val));
+    }
+
+    function isSafeHttpUrl(val, maxLen) {
+      return val is string &&
+        val.size() <= maxLen &&
+        (val.size() == 0 || val.matches('^https://[^\\s<>"\']+$'));
+    }
+
+    function isSafeSocialUrl(val) {
+      return val is string &&
+        val.size() >= 1 &&
+        val.size() <= 500 &&
+        (
+          val.matches('^https://[^\\s<>"\']+$') ||
+          val.matches('^mailto:[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$')
+        );
+    }
+
+    // Allows empty string, HTTPS URLs, bundled `/assets/` / `./assets/` paths,
+    // or Spark-safe compressed JPEG/PNG/WebP base64 data URLs (no SVG/HTML/JS).
+    // Uses simple anchored prefix matching so RE2 does not scan 850KB char-by-char.
+    function isSafeMediaValue(val, maxLen) {
+      return val is string &&
+        val.size() <= maxLen &&
+        (
+          val.size() == 0 ||
+          val.matches('^https://[^\\s<>"\']+$') ||
+          (val.matches('^\\.?/assets/[a-zA-Z0-9._\\-/]+$') && !val.matches('.*/\\.\\.(/.*|$)')) ||
+          val.matches('^data:image/(jpeg|png|webp);base64,.*')
+        );
+    }
+
+    function isBoundedStringList(val, maxItems) {
+      return val is list &&
+        val.size() <= maxItems &&
+        (val.size() == 0 || (val[0] is string && val[0].size() <= 120));
+    }
+
+    function isActiveService(serviceId) {
+      return exists(/databases/$(database)/documents/services/$(serviceId)) &&
+        get(/databases/$(database)/documents/services/$(serviceId)).data.active == true;
+    }
+
+    function matchesActiveServicePricing(orderData) {
+      return 'budgetLabel' in orderData &&
+        isRequiredString(orderData.budgetLabel, 64) &&
+        orderData.serviceTitle ==
+          get(/databases/$(database)/documents/services/$(orderData.serviceId)).data.title &&
+        orderData.budgetLabel ==
+          get(/databases/$(database)/documents/services/$(orderData.serviceId)).data.priceLabel;
+    }
+
+    // -----------------------------------------------------------------------
+    // Entity Validation Blueprints (called on both create and update)
+    // -----------------------------------------------------------------------
+    function isValidProfileSettings(data) {
+      return data.keys().hasAll(['name', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly([
+          'name', 'headline', 'bioShort', 'bioFull', 'location',
+          'email', 'photoUrl', 'schoolLogoUrl', 'futureGoal',
+          'updatedAt', 'updatedBy'
+        ]) &&
+        isRequiredString(data.name, 120) &&
+        (!('headline' in data) || isSafeString(data.headline, 200)) &&
+        (!('bioShort' in data) || isSafeString(data.bioShort, 1000)) &&
+        (!('bioFull' in data) || isSafeString(data.bioFull, 8000)) &&
+        (!('location' in data) || isSafeString(data.location, 200)) &&
+        (!('email' in data) || isOptionalEmail(data.email)) &&
+        (!('photoUrl' in data) || isSafeMediaValue(data.photoUrl, 450000)) &&
+        (!('schoolLogoUrl' in data) || isSafeMediaValue(data.schoolLogoUrl, 450000)) &&
+        (data.get('photoUrl', '').size() + data.get('schoolLogoUrl', '').size()) <= 900000 &&
+        (!('futureGoal' in data) || isSafeString(data.futureGoal, 500)) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidThemeSettings(data) {
+      return data.keys().hasAll(['mode', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly([
+          'primaryColor', 'accentColor', 'mode', 'siteTitle',
+          'siteDescription', 'showAdminNavLink', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.mode in ['light', 'dark', 'system'] &&
+        (!('primaryColor' in data) || isSafeString(data.primaryColor, 32)) &&
+        (!('accentColor' in data) || isSafeString(data.accentColor, 32)) &&
+        (!('siteTitle' in data) || isSafeString(data.siteTitle, 120)) &&
+        (!('siteDescription' in data) || isSafeString(data.siteDescription, 320)) &&
+        (!('showAdminNavLink' in data) || data.showAdminNavLink is bool) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidSiteContent(data) {
+      return data.keys().hasAll(['heroName', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly([
+          'heroPrefix', 'heroName', 'heroSubtitle', 'heroIntro',
+          'schoolName', 'schoolLocation', 'academicMilestone',
+          'aboutStory', 'futureGoal', 'updatedAt', 'updatedBy'
+        ]) &&
+        isRequiredString(data.heroName, 120) &&
+        (!('heroPrefix' in data) || isSafeString(data.heroPrefix, 60)) &&
+        (!('heroSubtitle' in data) || isSafeString(data.heroSubtitle, 200)) &&
+        (!('heroIntro' in data) || isSafeString(data.heroIntro, 1500)) &&
+        (!('schoolName' in data) || isSafeString(data.schoolName, 200)) &&
+        (!('schoolLocation' in data) || isSafeString(data.schoolLocation, 200)) &&
+        (!('academicMilestone' in data) || isSafeString(data.academicMilestone, 200)) &&
+        (!('aboutStory' in data) || isSafeString(data.aboutStory, 5000)) &&
+        (!('futureGoal' in data) || isSafeString(data.futureGoal, 1000)) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidSiteMedia(data) {
+      return data.keys().hasAll(['updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['ownerPhoto', 'collegeLogo', 'updatedAt', 'updatedBy']) &&
+        (!('ownerPhoto' in data) || isSafeMediaValue(data.ownerPhoto, 450000)) &&
+        (!('collegeLogo' in data) || isSafeMediaValue(data.collegeLogo, 450000)) &&
+        (data.get('ownerPhoto', '').size() + data.get('collegeLogo', '').size()) <= 900000 &&
+        data.updatedAt is timestamp && data.updatedAt == request.time &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidEducation(data) {
+      return data.keys().hasAll(['institution', 'order', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'institution', 'level', 'faculty', 'location', 'period',
+          'milestone', 'subjects', 'logoUrl', 'order', 'updatedAt'
+        ]) &&
+        isRequiredString(data.institution, 200) &&
+        (!('level' in data) || isSafeString(data.level, 100)) &&
+        (!('faculty' in data) || isSafeString(data.faculty, 120)) &&
+        (!('location' in data) || isSafeString(data.location, 200)) &&
+        (!('period' in data) || isSafeString(data.period, 64)) &&
+        (!('milestone' in data) || isSafeString(data.milestone, 200)) &&
+        (!('subjects' in data) || isBoundedStringList(data.subjects, 20)) &&
+        (!('logoUrl' in data) || isSafeMediaValue(data.logoUrl, 850000)) &&
+        isValidSortOrder(data.order) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidSkill(data) {
+      return data.keys().hasAll(['name', 'category', 'order', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'name', 'fullName', 'category', 'tag', 'description', 'order', 'updatedAt'
+        ]) &&
+        isRequiredString(data.name, 80) &&
+        data.category in ['basic', 'learning', 'creative', 'tools'] &&
+        (!('fullName' in data) || isSafeString(data.fullName, 120)) &&
+        (!('tag' in data) || isSafeString(data.tag, 60)) &&
+        (!('description' in data) || isSafeString(data.description, 500)) &&
+        isValidSortOrder(data.order) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidHobby(data) {
+      return data.keys().hasAll(['title', 'order', 'updatedAt']) &&
+        data.keys().hasOnly(['title', 'icon', 'shortDesc', 'tags', 'order', 'updatedAt']) &&
+        isRequiredString(data.title, 100) &&
+        (!('icon' in data) || isSafeString(data.icon, 60)) &&
+        (!('shortDesc' in data) || isSafeString(data.shortDesc, 400)) &&
+        (!('tags' in data) || isBoundedStringList(data.tags, 10)) &&
+        isValidSortOrder(data.order) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidSocialLink(data) {
+      return data.keys().hasAll(['platform', 'url', 'order', 'visible', 'updatedAt']) &&
+        data.keys().hasOnly(['platform', 'label', 'url', 'order', 'visible', 'updatedAt']) &&
+        isRequiredString(data.platform, 40) &&
+        (!('label' in data) || isSafeString(data.label, 80)) &&
+        isSafeSocialUrl(data.url) &&
+        isValidSortOrder(data.order) &&
+        data.visible is bool &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['title', 'status', 'order', 'featured', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'title', 'tagline', 'status', 'description', 'techStack',
+          'liveUrl', 'repoUrl', 'imageUrl', 'order', 'featured', 'updatedAt'
+        ]) &&
+        isRequiredString(data.title, 120) &&
+        (!('tagline' in data) || isSafeString(data.tagline, 200)) &&
+        data.status in ['Coming Soon', 'In Progress', 'Completed'] &&
+        (!('description' in data) || isSafeString(data.description, 2000)) &&
+        (!('techStack' in data) || isBoundedStringList(data.techStack, 15)) &&
+        (!('liveUrl' in data) || isSafeHttpUrl(data.liveUrl, 500)) &&
+        (!('repoUrl' in data) || isSafeHttpUrl(data.repoUrl, 500)) &&
+        (!('imageUrl' in data) || isSafeMediaValue(data.imageUrl, 850000)) &&
+        isValidSortOrder(data.order) &&
+        data.featured is bool &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidCertificate(data) {
+      return data.keys().hasAll(['title', 'issuer', 'order', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'title', 'issuer', 'issueDate', 'credentialUrl',
+          'imageUrl', 'description', 'order', 'updatedAt'
+        ]) &&
+        isRequiredString(data.title, 160) &&
+        isRequiredString(data.issuer, 160) &&
+        (!('issueDate' in data) || isSafeString(data.issueDate, 40)) &&
+        (!('credentialUrl' in data) || isSafeHttpUrl(data.credentialUrl, 500)) &&
+        (!('imageUrl' in data) || isSafeMediaValue(data.imageUrl, 850000)) &&
+        (!('description' in data) || isSafeString(data.description, 1000)) &&
+        isValidSortOrder(data.order) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidService(data) {
+      return data.keys().hasAll(['title', 'priceLabel', 'active', 'order', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'title', 'description', 'priceLabel', 'currency',
+          'deliveryTime', 'features', 'active', 'order', 'updatedAt'
+        ]) &&
+        isRequiredString(data.title, 120) &&
+        (!('description' in data) || isSafeString(data.description, 1500)) &&
+        isRequiredString(data.priceLabel, 64) &&
+        (!('currency' in data) || isSafeString(data.currency, 10)) &&
+        (!('deliveryTime' in data) || isSafeString(data.deliveryTime, 64)) &&
+        (!('features' in data) || isBoundedStringList(data.features, 15)) &&
+        data.active is bool &&
+        isValidSortOrder(data.order) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    // Contact form allows optional email (matching existing ContactSection.tsx UI)
+    function isValidVisitorMessage(data) {
+      return data.keys().hasAll(['name', 'email', 'subject', 'message', 'createdAt', 'read', 'replied']) &&
+        data.keys().hasOnly(['name', 'email', 'subject', 'message', 'createdAt', 'read', 'replied']) &&
+        isRequiredString(data.name, 120) &&
+        isOptionalEmail(data.email) &&
+        isSafeString(data.subject, 160) &&
+        isRequiredString(data.message, 4000) &&
+        data.createdAt is timestamp &&
+        data.read is bool &&
+        data.replied is bool;
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll(['name', 'email', 'subject', 'message', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'email', 'subject', 'message', 'status', 'createdAt', 'updatedAt']) &&
+        isRequiredString(data.name, 120) &&
+        isValidEmailFormat(data.email) &&
+        isSafeString(data.subject, 160) &&
+        isRequiredString(data.message, 4000) &&
+        data.status in ['new', 'read', 'replied', 'archived'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrderRecord(data) {
+      return data.keys().hasAll([
+          'clientName', 'clientEmail', 'serviceId', 'serviceTitle',
+          'details', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'clientName', 'clientEmail', 'serviceId', 'serviceTitle',
+          'budgetLabel', 'details', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isRequiredString(data.clientName, 120) &&
+        isValidEmailFormat(data.clientEmail) &&
+        isValidId(data.serviceId) &&
+        isRequiredString(data.serviceTitle, 160) &&
+        (!('budgetLabel' in data) || isSafeString(data.budgetLabel, 64)) &&
+        isRequiredString(data.details, 4000) &&
+        data.status in ['pending', 'accepted', 'in_progress', 'completed', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // -----------------------------------------------------------------------
+    // Admin Allowlist (managed ONLY in Firebase Console — client cannot write)
+    // -----------------------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Public Portfolio Content & Settings (public read, admin-only write)
+    // -----------------------------------------------------------------------
+    match /site_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId in ['profile', 'theme'];
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(settingId) && (
+        (settingId == 'profile' && isValidProfileSettings(incoming())) ||
+        (settingId == 'theme' && isValidThemeSettings(incoming()))
+      );
+      allow update: if isAdmin() && isValidId(settingId) && (
+        (settingId == 'profile' && isValidProfileSettings(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'headline', 'bioShort', 'bioFull', 'location',
+            'email', 'photoUrl', 'schoolLogoUrl', 'futureGoal',
+            'updatedAt', 'updatedBy'
+          ])) ||
+        (settingId == 'theme' && isValidThemeSettings(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'primaryColor', 'accentColor', 'mode', 'siteTitle',
+            'siteDescription', 'showAdminNavLink', 'updatedAt', 'updatedBy'
+          ]))
+      );
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
     match /site_content/{contentId} {
-      allow read: if true;
-      allow write: if true;
+      allow get: if isValidId(contentId);
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(contentId) && isValidSiteContent(incoming());
+      allow update: if isAdmin() && isValidId(contentId) && isValidSiteContent(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'heroPrefix', 'heroName', 'heroSubtitle', 'heroIntro',
+          'schoolName', 'schoolLocation', 'academicMilestone',
+          'aboutStory', 'futureGoal', 'updatedAt', 'updatedBy'
+        ]);
+      allow delete: if isAdmin() && isValidId(contentId);
     }
 
-    // Website Media (Profile photo & college logo, readable by everyone on all devices)
     match /site_media/{mediaId} {
-      allow read: if true;
-      allow write: if true;
+      allow get: if isValidId(mediaId);
+      allow list: if false;
+      allow create: if isAdmin() && isValidId(mediaId) && isValidSiteMedia(incoming());
+      allow update: if isAdmin() && isValidId(mediaId) && isValidSiteMedia(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerPhoto', 'collegeLogo', 'updatedAt', 'updatedBy'
+        ]);
+      allow delete: if isAdmin() && isValidId(mediaId);
     }
 
-    // Visitor Messages (anyone can submit inquiry, seat admin manages)
+    match /education/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if isBoundedQuery(100) || isAdmin();
+      allow create: if isAdmin() && isValidId(itemId) && isValidEducation(incoming());
+      allow update: if isAdmin() && isValidId(itemId) && isValidEducation(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'institution', 'level', 'faculty', 'location', 'period',
+          'milestone', 'subjects', 'logoUrl', 'order', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /skills/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if isBoundedQuery(100) || isAdmin();
+      allow create: if isAdmin() && isValidId(itemId) && isValidSkill(incoming());
+      allow update: if isAdmin() && isValidId(itemId) && isValidSkill(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'fullName', 'category', 'tag', 'description', 'order', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /hobbies/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if isBoundedQuery(100) || isAdmin();
+      allow create: if isAdmin() && isValidId(itemId) && isValidHobby(incoming());
+      allow update: if isAdmin() && isValidId(itemId) && isValidHobby(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'icon', 'shortDesc', 'tags', 'order', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /social_links/{itemId} {
+      allow get: if isValidId(itemId) && ((resource != null && existing().visible == true) || isAdmin());
+      allow list: if (resource.data.visible == true && isBoundedQuery(100)) || isAdmin();
+      allow create: if isAdmin() && isValidId(itemId) && isValidSocialLink(incoming());
+      allow update: if isAdmin() && isValidId(itemId) && isValidSocialLink(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'platform', 'label', 'url', 'order', 'visible', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /projects/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if isBoundedQuery(100) || isAdmin();
+      allow create: if isAdmin() && isValidId(itemId) && isValidProject(incoming());
+      allow update: if isAdmin() && isValidId(itemId) && isValidProject(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'tagline', 'status', 'description', 'techStack',
+          'liveUrl', 'repoUrl', 'imageUrl', 'order', 'featured', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /certificates/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if isBoundedQuery(100) || isAdmin();
+      allow create: if isAdmin() && isValidId(itemId) && isValidCertificate(incoming());
+      allow update: if isAdmin() && isValidId(itemId) && isValidCertificate(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'issuer', 'issueDate', 'credentialUrl',
+          'imageUrl', 'description', 'order', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /services/{itemId} {
+      allow get: if isValidId(itemId) && ((resource != null && existing().active == true) || isAdmin());
+      allow list: if (resource.data.active == true && isBoundedQuery(100)) || isAdmin();
+      allow create: if isAdmin() && isValidId(itemId) && isValidService(incoming());
+      allow update: if isAdmin() && isValidId(itemId) && isValidService(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'priceLabel', 'currency',
+          'deliveryTime', 'features', 'active', 'order', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // -----------------------------------------------------------------------
+    // PII Collections: Visitor Messages, Inquiries & Orders
+    // Public may CREATE strictly validated records; ONLY verified admins may read/update/delete.
+    // -----------------------------------------------------------------------
     match /visitor_messages/{messageId} {
-      allow create: if request.resource.data.name is string && request.resource.data.email is string;
-      allow read, update, delete: if true;
+      allow get: if isAdmin() && isValidId(messageId);
+      allow list: if isAdmin();
+      allow create: if isValidId(messageId) &&
+        isValidVisitorMessage(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().read == false &&
+        incoming().replied == false;
+      allow update: if isAdmin() && isValidId(messageId) &&
+        isValidVisitorMessage(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['read', 'replied']);
+      allow delete: if isAdmin() && isValidId(messageId);
+    }
+
+    match /inquiries/{inquiryId} {
+      allow get: if isAdmin() && isValidId(inquiryId);
+      allow list: if isAdmin();
+      allow create: if isValidId(inquiryId) &&
+        isValidInquiry(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().status == 'new';
+      allow update: if isAdmin() && isValidId(inquiryId) &&
+        isValidInquiry(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(inquiryId);
+    }
+
+    match /orders/{orderId} {
+      allow get: if isAdmin() && isValidId(orderId);
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId) &&
+        isValidOrderRecord(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().status == 'pending' &&
+        isActiveService(incoming().serviceId) &&
+        matchesActiveServicePricing(incoming());
+      allow update: if isAdmin() && isValidId(orderId) &&
+        isValidOrderRecord(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(orderId);
     }
   }
 }

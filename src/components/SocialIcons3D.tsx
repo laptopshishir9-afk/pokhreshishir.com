@@ -1,6 +1,8 @@
 import React from 'react';
 import { motion } from 'motion/react';
+import { Github, Globe, Linkedin, Youtube } from 'lucide-react';
 import { PERSONAL_INFO } from '../data/portfolioData';
+import { usePortfolioContent } from '../context/PortfolioContentContext';
 
 interface SocialIcons3DProps {
   size?: 'sm' | 'md' | 'lg';
@@ -13,6 +15,8 @@ export const SocialIcons3D: React.FC<SocialIcons3DProps> = ({
   className = '',
   withWhatsAppButton = false,
 }) => {
+  const { socialLinks } = usePortfolioContent();
+
   const sizeClasses = {
     sm: 'w-10 h-10',
     md: 'w-11 h-11',
@@ -29,11 +33,11 @@ export const SocialIcons3D: React.FC<SocialIcons3DProps> = ({
    * Official Brand Logos - exact official vector paths from brand guidelines.
    * Pure vector icons. No emojis, no text phone numbers or URLs.
    */
-  const getBrandDetails = (platform: string) => {
-    switch (platform) {
+  const getBrandDetails = (platform: string, fallbackLabel?: string) => {
+    switch (platform.trim().toLowerCase()) {
       case 'facebook':
         return {
-          label: 'Facebook',
+          label: fallbackLabel || 'Facebook',
           badgeColor: 'text-[#1877F2]',
           hoverBorder: 'hover:border-[#1877F2] hover:bg-[#1877F2]/5',
           svg: (
@@ -44,7 +48,7 @@ export const SocialIcons3D: React.FC<SocialIcons3DProps> = ({
         };
       case 'instagram':
         return {
-          label: 'Instagram',
+          label: fallbackLabel || 'Instagram',
           badgeColor: 'text-[#E4405F]',
           hoverBorder: 'hover:border-[#E4405F] hover:bg-[#E4405F]/5',
           svg: (
@@ -55,7 +59,7 @@ export const SocialIcons3D: React.FC<SocialIcons3DProps> = ({
         };
       case 'tiktok':
         return {
-          label: 'TikTok',
+          label: fallbackLabel || 'TikTok',
           badgeColor: 'text-[#000000]',
           hoverBorder: 'hover:border-slate-800 hover:bg-slate-100',
           svg: (
@@ -66,7 +70,7 @@ export const SocialIcons3D: React.FC<SocialIcons3DProps> = ({
         };
       case 'whatsapp':
         return {
-          label: 'WhatsApp',
+          label: fallbackLabel || 'WhatsApp',
           badgeColor: 'text-[#25D366]',
           hoverBorder: 'hover:border-[#25D366] hover:bg-[#25D366]/5',
           svg: (
@@ -75,10 +79,30 @@ export const SocialIcons3D: React.FC<SocialIcons3DProps> = ({
             </svg>
           ),
         };
-      case 'email':
-      default:
+      case 'github':
         return {
-          label: 'Email',
+          label: fallbackLabel || 'GitHub',
+          badgeColor: 'text-slate-900',
+          hoverBorder: 'hover:border-slate-800 hover:bg-slate-100',
+          svg: <Github className={`${iconSizes[size]} text-slate-900`} aria-hidden="true" />,
+        };
+      case 'youtube':
+        return {
+          label: fallbackLabel || 'YouTube',
+          badgeColor: 'text-[#FF0000]',
+          hoverBorder: 'hover:border-[#FF0000] hover:bg-[#FF0000]/5',
+          svg: <Youtube className={`${iconSizes[size]} text-[#FF0000]`} aria-hidden="true" />,
+        };
+      case 'linkedin':
+        return {
+          label: fallbackLabel || 'LinkedIn',
+          badgeColor: 'text-[#0A66C2]',
+          hoverBorder: 'hover:border-[#0A66C2] hover:bg-[#0A66C2]/5',
+          svg: <Linkedin className={`${iconSizes[size]} text-[#0A66C2]`} aria-hidden="true" />,
+        };
+      case 'email':
+        return {
+          label: fallbackLabel || 'Email',
           badgeColor: 'text-sky-600',
           hoverBorder: 'hover:border-sky-500 hover:bg-sky-50',
           svg: (
@@ -87,20 +111,55 @@ export const SocialIcons3D: React.FC<SocialIcons3DProps> = ({
             </svg>
           ),
         };
+      case 'website':
+      default:
+        return {
+          label: fallbackLabel || platform || 'Website',
+          badgeColor: 'text-blue-700',
+          hoverBorder: 'hover:border-blue-500 hover:bg-blue-50',
+          svg: <Globe className={`${iconSizes[size]} text-blue-700`} aria-hidden="true" />,
+        };
     }
   };
 
+  const hasSavedLinks = socialLinks.length > 0;
+  const displayLinks = hasSavedLinks
+    ? socialLinks
+        .filter((item) => item.visible !== false)
+        .map((item) => ({
+          key: item.id,
+          platform: item.platform,
+          url: item.url,
+          label: item.label || item.platform,
+          ariaLabel: item.label || item.platform,
+        }))
+    : PERSONAL_INFO.socials.map((item) => ({
+        key: item.platform,
+        platform: item.platform,
+        url: item.url,
+        label: item.name,
+        ariaLabel: item.ariaLabel,
+      }));
+
+  const savedWhatsApp = hasSavedLinks
+    ? socialLinks.find((item) => item.platform.trim().toLowerCase() === 'whatsapp')
+    : undefined;
+  const showWhatsAppButton =
+    withWhatsAppButton && (!savedWhatsApp || savedWhatsApp.visible !== false);
+  const whatsAppUrl = savedWhatsApp?.url || PERSONAL_INFO.whatsappUrl;
+
   return (
     <div className={`flex items-center gap-2.5 sm:gap-3 flex-wrap ${className}`}>
-      {PERSONAL_INFO.socials.map((item) => {
-        const brand = getBrandDetails(item.platform);
+      {displayLinks.map((item) => {
+        const brand = getBrandDetails(item.platform, item.label);
+        const isMailto = item.url.trim().toLowerCase().startsWith('mailto:');
         return (
           <motion.a
-            key={item.platform}
-            id={`social-link-${item.platform}`}
+            key={item.key}
+            id={`social-link-${item.platform.toLowerCase().replace(/[^a-z0-9_-]/g, '-')}`}
             href={item.url}
-            target="_blank"
-            rel="noopener noreferrer"
+            target={isMailto ? undefined : '_blank'}
+            rel={isMailto ? undefined : 'noopener noreferrer'}
             aria-label={item.ariaLabel}
             title={brand.label}
             className="relative block focus:outline-none group"
@@ -122,10 +181,10 @@ export const SocialIcons3D: React.FC<SocialIcons3DProps> = ({
         );
       })}
 
-      {withWhatsAppButton && (
+      {showWhatsAppButton && (
         <motion.a
           id="whatsapp-chat-button"
-          href={PERSONAL_INFO.whatsappUrl}
+          href={whatsAppUrl}
           target="_blank"
           rel="noopener noreferrer"
           aria-label="Chat with Shishir on WhatsApp"
@@ -142,3 +201,4 @@ export const SocialIcons3D: React.FC<SocialIcons3DProps> = ({
     </div>
   );
 };
+

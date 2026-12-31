@@ -11,6 +11,10 @@ import { ContactSection } from './components/ContactSection';
 import { OwnerBackendSection } from './components/OwnerBackendSection';
 import { Footer } from './components/Footer';
 import { AboutMePage } from './components/AboutMePage';
+import { ProjectsSection } from './components/ProjectsSection';
+import { CertificatesSection } from './components/CertificatesSection';
+import { ServicesSection } from './components/ServicesSection';
+import { PortfolioContentProvider } from './context/PortfolioContentContext';
 
 export default function App() {
   const [currentPage, setCurrentPage] = useState<'home' | 'about-me' | 'admin'>(() => {
@@ -95,6 +99,7 @@ export default function App() {
   }, [currentPage]);
 
   return (
+    <PortfolioContentProvider>
     <div className="min-h-screen bg-slate-50 text-slate-900 selection:bg-amber-300 selection:text-blue-950 relative overflow-x-hidden font-sans">
       {/* 1. Modern Clean Sticky Navbar */}
       <Navbar
@@ -132,6 +137,11 @@ export default function App() {
           {/* 7. Video Editing (Clean highlights & storytelling) */}
           <VideoEditingSection />
 
+          {/* Dynamic Firestore Sections (render only when saved records exist) */}
+          <ProjectsSection />
+          <CertificatesSection />
+          <ServicesSection />
+
           {/* 8. Future Goal (Software Engineer) */}
           <FutureGoalSection />
 
@@ -143,5 +153,6 @@ export default function App() {
       {/* Clean High-Contrast Footer */}
       <Footer onNavigateAdmin={navigateToAdmin} />
     </div>
+    </PortfolioContentProvider>
   );
 }

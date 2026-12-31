@@ -13,10 +13,15 @@ import {
   X
 } from 'lucide-react';
 import { HOBBIES_DATA } from '../data/portfolioData';
-import { HobbyItem } from '../types';
+import { HobbyItem, HobbyRecord } from '../types';
+import { usePortfolioContent } from '../context/PortfolioContentContext';
+
+type DisplayHobby = HobbyItem | HobbyRecord;
 
 export const HobbiesSection: React.FC = () => {
-  const [selectedHobby, setSelectedHobby] = useState<HobbyItem | null>(null);
+  const { hobbies } = usePortfolioContent();
+  const [selectedHobby, setSelectedHobby] = useState<DisplayHobby | null>(null);
+  const displayHobbies: DisplayHobby[] = hobbies.length > 0 ? hobbies : HOBBIES_DATA;
 
   const getHobbyIcon = (iconName: string) => {
     switch (iconName) {
@@ -58,9 +63,9 @@ export const HobbiesSection: React.FC = () => {
           </p>
         </div>
 
-        {/* 8 Authentic Hobbies Grid */}
+        {/* Authentic Hobbies Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {HOBBIES_DATA.map((hobby, idx) => (
+          {displayHobbies.map((hobby, idx) => (
             <motion.div
               key={hobby.id}
               id={`hobby-item-${hobby.id}`}

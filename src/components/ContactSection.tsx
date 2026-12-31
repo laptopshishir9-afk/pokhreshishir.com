@@ -1,32 +1,56 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { motion } from 'motion/react';
 import { Mail, MapPin, Send, CheckCircle2, MessageSquare, ExternalLink } from 'lucide-react';
 import { PERSONAL_INFO } from '../data/portfolioData';
 import { SocialIcons3D } from './SocialIcons3D';
 import { saveVisitorMessage } from '../utils/messagesManager';
+import { usePortfolioContent } from '../context/PortfolioContentContext';
 
 export const ContactSection: React.FC = () => {
+  const { profile } = usePortfolioContent();
+  const displayEmail = profile.email || PERSONAL_INFO.email;
+  const displayLocation = profile.location || PERSONAL_INFO.location;
+
   const [formData, setFormData] = useState({
     name: '',
     email: '',
     message: '',
   });
   const [submitted, setSubmitted] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [lastSavedName, setLastSavedName] = useState('');
+  const submittingRef = useRef(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.name || !formData.message) return;
-    
-    // Save to the persistent backend storage
-    saveVisitorMessage({
-      name: formData.name,
-      email: formData.email,
-      message: formData.message,
-    });
+    if (!formData.name.trim() || !formData.message.trim() || isSubmitting || submittingRef.current) {
+      return;
+    }
 
-    setLastSavedName(formData.name);
-    setSubmitted(true);
+    submittingRef.current = true;
+    setSubmitError(null);
+    setIsSubmitting(true);
+
+    try {
+      const result = await saveVisitorMessage({
+        name: formData.name,
+        email: formData.email,
+        message: formData.message,
+      });
+
+      if (result.success) {
+        setLastSavedName(formData.name.trim());
+        setSubmitted(true);
+      } else {
+        setSubmitError(
+          result.error || 'Could not send message right now. Please try emailing directly.'
+        );
+      }
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   const handleOpenMailApp = () => {
@@ -34,7 +58,7 @@ export const ContactSection: React.FC = () => {
     const body = encodeURIComponent(
       `Name: ${lastSavedName || formData.name}\nEmail: ${formData.email || 'Not provided'}\n\nMessage:\n${formData.message}`
     );
-    window.location.href = `mailto:${PERSONAL_INFO.email}?subject=${subject}&body=${body}`;
+    window.location.href = `mailto:${displayEmail}?subject=${subject}&body=${body}`;
   };
 
   return (
@@ -82,10 +106,10 @@ export const ContactSection: React.FC = () => {
               <div className="overflow-hidden">
                 <span className="text-[11px] font-extrabold text-blue-800 uppercase block">Email Address</span>
                 <a
-                  href={`mailto:${PERSONAL_INFO.email}`}
+                  href={`mailto:${displayEmail}`}
                   className="text-sm font-bold text-blue-950 hover:text-blue-600 transition-colors break-all"
                 >
-                  {PERSONAL_INFO.email}
+                  {displayEmail}
                 </a>
               </div>
             </div>
@@ -98,7 +122,7 @@ export const ContactSection: React.FC = () => {
               <div>
                 <span className="text-[11px] font-extrabold text-amber-900 uppercase block">Location</span>
                 <span className="text-sm font-bold text-blue-950">
-                  {PERSONAL_INFO.location}
+                  {displayLocation}
                 </span>
               </div>
             </div>
@@ -168,6 +192,7 @@ export const ContactSection: React.FC = () => {
                       id="contact-name"
                       type="text"
                       required
+                      maxLength={120}
                       placeholder="e.g. Ram Tharu"
                       value={formData.name}
                       onChange={(e) => setFormData({ ...formData, name: e.target.value })}
@@ -181,6 +206,7 @@ export const ContactSection: React.FC = () => {
                     <input
                       id="contact-email"
                       type="email"
+                      maxLength={160}
                       placeholder="e.g. ram@example.com"
                       value={formData.email}
                       onChange={(e) => setFormData({ ...formData, email: e.target.value })}
@@ -196,6 +222,7 @@ export const ContactSection: React.FC = () => {
                   <textarea
                     id="contact-message"
                     required
+                    maxLength={4000}
                     rows={4}
                     placeholder="Hello Shishir, I visited your portfolio and wanted to say hi..."
                     value={formData.message}
@@ -204,12 +231,27 @@ export const ContactSection: React.FC = () => {
                   />
                 </div>
 
+                {submitError && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span>{submitError}</span>
+                    <button
+                      type="button"
+                      onClick={handleOpenMailApp}
+                      className="inline-flex items-center gap-1 font-bold text-blue-700 hover:text-blue-900 underline shrink-0 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Email Instead</span>
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="submit"
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-md transition-all hover:shadow-lg"
+                  disabled={isSubmitting}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-sm shadow-md transition-all hover:shadow-lg cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
-                  <span>Send Message</span>
+                  <span>{isSubmitting ? 'Sending...' : 'Send Message'}</span>
                 </button>
               </form>
             )}

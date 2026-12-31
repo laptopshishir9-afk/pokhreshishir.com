@@ -1,8 +1,10 @@
 import React from 'react';
 import { motion } from 'motion/react';
 import { Target, Compass, Sparkles, Code2, BookOpen, ChevronRight } from 'lucide-react';
+import { usePortfolioContent } from '../context/PortfolioContentContext';
 
 export const FutureGoalSection: React.FC = () => {
+  const { siteContent } = usePortfolioContent();
   const steps = [
     {
       num: '01',
@@ -60,7 +62,7 @@ export const FutureGoalSection: React.FC = () => {
               Personal Aspiration
             </span>
             <blockquote className="font-display text-xl sm:text-2xl font-extrabold text-blue-950 leading-snug">
-              "I want to become a software engineer and build useful things with technology. Right now, I'm focusing on learning coding, web development, editing, and improving myself step by step."
+              &ldquo;{siteContent.futureGoal}&rdquo;
             </blockquote>
             <p className="text-sm text-slate-700 mt-4 leading-relaxed font-normal">
               Instead of rushing, I believe in consistency. As a Class 11 student in Butwal, every single line of code, every edited frame, and every math problem solved is an active step toward that ultimate dream.

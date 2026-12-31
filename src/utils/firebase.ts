@@ -1,24 +1,17 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import {
-  getFirestore,
-  doc,
-  getDoc,
-  setDoc,
-  onSnapshot,
-  collection,
-  addDoc,
-  deleteDoc,
-  updateDoc,
-  query,
-  orderBy,
-  getDocs,
-  Timestamp,
-} from 'firebase/firestore';
-import config from '../../firebase-applet-config.json';
+// Re-export wrapper to guarantee a single Firebase app instance across the codebase.
+// Do not call initializeApp() here — all configuration lives in src/firebase.ts.
 
-const app = getApps().length === 0 ? initializeApp(config) : getApp();
-
-export const db = getFirestore(app, config.firestoreDatabaseId || '(default)');
+export {
+  app,
+  auth,
+  db,
+  googleProvider,
+  isFirebaseConfigured,
+  configuredProjectId,
+  testConnection,
+  requireFirestore,
+  requireAuth,
+} from '../firebase';
 
 export {
   doc,
@@ -31,6 +24,9 @@ export {
   updateDoc,
   query,
   orderBy,
+  limit,
+  where,
   getDocs,
+  serverTimestamp,
   Timestamp,
-};
+} from 'firebase/firestore';

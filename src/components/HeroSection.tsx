@@ -7,26 +7,31 @@ import {
   subscribeProfilePhoto,
   DEFAULT_PHOTO_PATHS,
 } from '../utils/photoManager';
+import { usePortfolioContent } from '../context/PortfolioContentContext';
 
 interface HeroSectionProps {
   onReadMore?: () => void;
 }
 
 export const HeroSection: React.FC<HeroSectionProps> = ({ onReadMore }) => {
+  const { profile, siteContent } = usePortfolioContent();
   const [photoSrc, setPhotoSrc] = useState<string>(
-    () => getStoredProfilePhoto() || DEFAULT_PHOTO_PATHS[0]
+    () => profile.photoUrl || getStoredProfilePhoto() || DEFAULT_PHOTO_PATHS[0]
   );
   const [hasPhotoError, setHasPhotoError] = useState(false);
 
   useEffect(() => {
     const unsubscribe = subscribeProfilePhoto((newUrl) => {
-      if (newUrl) {
-        setPhotoSrc(newUrl);
-        setHasPhotoError(false);
-      }
+      setPhotoSrc(profile.photoUrl || newUrl || DEFAULT_PHOTO_PATHS[0]);
+      setHasPhotoError(false);
     });
     return unsubscribe;
-  }, []);
+  }, [profile.photoUrl]);
+
+  useEffect(() => {
+    setPhotoSrc(profile.photoUrl || getStoredProfilePhoto() || DEFAULT_PHOTO_PATHS[0]);
+    setHasPhotoError(false);
+  }, [profile.photoUrl]);
 
   const handleReadMoreClick = () => {
     if (onReadMore) {
@@ -61,8 +66,8 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ onReadMore }) => {
           className="w-full flex justify-center mb-3"
         >
           <TypingHeading
-            prefix="Hi, I’m "
-            name="Shishir Pokhrel"
+            prefix={siteContent.heroPrefix}
+            name={siteContent.heroName}
             typeDurationMs={1000}
             pauseDurationMs={1200}
           />
@@ -75,7 +80,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ onReadMore }) => {
           transition={{ duration: 0.5, delay: 0.15 }}
           className="text-xs sm:text-sm font-black text-blue-600 tracking-[0.22em] sm:tracking-[0.25em] uppercase mb-10 sm:mb-12 select-none"
         >
-          CLASS 11 COMPUTER SCIENCE STUDENT • BUTWAL, NEPAL
+          {siteContent.heroSubtitle}
         </motion.p>
 
         {/* =========================================================================
@@ -174,7 +179,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ onReadMore }) => {
                 className="absolute -bottom-3.5 bg-slate-900 border border-slate-700 text-amber-300 text-xs font-bold px-4 py-1.5 rounded-full shadow-lg flex items-center gap-1.5 z-20 whitespace-nowrap"
               >
                 <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0 animate-spin" style={{ animationDuration: '6s' }} />
-                <span>Shishir Pokhrel</span>
+                <span>{siteContent.heroName}</span>
               </motion.div>
             </div>
           </motion.div>
@@ -204,16 +209,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({ onReadMore }) => {
           className="w-full max-w-2xl mt-8 sm:mt-10 p-6 sm:p-8 rounded-3xl bg-white border border-sky-200/90 shadow-sm text-center"
         >
           <p className="text-slate-800 text-base sm:text-lg leading-relaxed font-normal">
-            I am a <strong className="font-bold text-blue-950">Class 11 Computer Science</strong> student
-            studying at{' '}
-            <strong className="font-bold text-blue-900">
-              Everest English Boarding Secondary School
-            </strong>
-            . I live in{' '}
-            <strong className="font-semibold text-slate-900">
-              Jitgadhi, Butwal-13, Rupandehi, Nepal
-            </strong>
-            . I am passionate about technology, coding websites, learning algorithms, and creative video editing.
+            {siteContent.heroIntro}
           </p>
 
           {/* Action buttons inside the clean card */}
