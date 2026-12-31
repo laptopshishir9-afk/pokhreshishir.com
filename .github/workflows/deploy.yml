@@ -1,51 +1,107 @@
-name: Deploy to GitHub Pages
+name: Validate GitHub Pages Build (docs/)
 
 on:
   push:
     branches: ['main', 'master']
   workflow_dispatch:
 
-# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
-# Allow one concurrent deployment at a time
 concurrency:
-  group: 'pages'
+  group: 'pages-docs-validation'
   cancel-in-progress: true
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  validate-docs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: 'npm'
+      - name: Validate docs/ output, CNAME, and Firebase auth bundle
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
 
-      - name: Install dependencies
-        run: npm install
+          const fail = (msg) => {
+            console.error(`ERROR: ${msg}`);
+            process.exit(1);
+          };
 
-      - name: Build project for production
-        run: npm run build
+          const indexPath = path.join('docs', 'index.html');
+          if (!fs.existsSync(indexPath)) fail('docs/index.html is missing.');
+          const html = fs.readFileSync(indexPath, 'utf8');
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
+          const jsRefs = [...html.matchAll(/<script[^>]+src="([^"]+)"/gi)]
+            .map((m) => m[1])
+            .filter((src) => !/^https?:\/\//i.test(src));
+          const cssRefs = [...html.matchAll(/<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"/gi)]
+            .map((m) => m[1])
+            .filter((href) => !/^https?:\/\//i.test(href));
 
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: './dist'
+          if (jsRefs.length === 0) fail('docs/index.html does not reference a local JS bundle.');
+          if (cssRefs.length === 0) fail('docs/index.html does not reference a local CSS bundle.');
 
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          const referenced = new Set();
+          for (const ref of [...jsRefs, ...cssRefs]) {
+            const cleanRef = ref.replace(/^\.\//, '');
+            const fullPath = path.join('docs', cleanRef);
+            if (!fs.existsSync(fullPath)) fail(`Referenced asset missing: ${fullPath}`);
+            if (/index-ClJRtkHP\.js|index-CmPegRu_\.css/.test(cleanRef)) {
+              fail(`Stale legacy asset referenced in docs/index.html: ${cleanRef}`);
+            }
+            referenced.add(cleanRef.replace(/\\/g, '/'));
+          }
+
+          const assetsDir = path.join('docs', 'assets');
+          if (fs.existsSync(assetsDir)) {
+            for (const file of fs.readdirSync(assetsDir)) {
+              if (/^index-.*\.(js|css)$/.test(file)) {
+                const rel = `assets/${file}`;
+                if (!referenced.has(rel)) {
+                  fail(`Unreferenced obsolete bundle found in docs/: ${rel}`);
+                }
+              }
+            }
+          }
+
+          const cnamePath = path.join('docs', 'CNAME');
+          if (!fs.existsSync(cnamePath)) fail('docs/CNAME is missing.');
+          const cname = fs.readFileSync(cnamePath, 'utf8');
+          if (cname !== 'shishirpokhrel.com.np') {
+            fail(`docs/CNAME must equal "shishirpokhrel.com.np" exactly (got ${JSON.stringify(cname)}).`);
+          }
+
+          const combinedJs = jsRefs
+            .map((ref) => fs.readFileSync(path.join('docs', ref.replace(/^\.\//, '')), 'utf8'))
+            .join('\n');
+
+          if (!combinedJs.includes('Sign in with Google')) {
+            fail('Firebase Google Sign-In UI ("Sign in with Google") missing from bundle.');
+          }
+          if (!combinedJs.includes('Admin Authorization Pending')) {
+            fail('Pending-admin UI ("Admin Authorization Pending") missing from bundle.');
+          }
+          if (!combinedJs.includes('shishir-pokhrel')) {
+            fail('Firebase projectId "shishir-pokhrel" missing from bundle.');
+          }
+          if (/AIza[0-9A-Za-z_-]{30,}/.test(combinedJs) === false) {
+            fail('Firebase Web App API key pattern missing from bundle (unconfigured build).');
+          }
+          if (combinedJs.includes('Owner Verification Seat')) {
+            fail('Legacy "Owner Verification Seat" UI found in bundle.');
+          }
+          if (/master.?password/i.test(combinedJs)) {
+            fail('Legacy "Master Password" UI found in bundle.');
+          }
+          if (combinedJs.includes('Unlock Seat')) {
+            fail('Legacy "Unlock Seat" UI found in bundle.');
+          }
+
+          console.log('docs/ validation passed:');
+          console.log('  JS:', jsRefs.join(', '));
+          console.log('  CSS:', cssRefs.join(', '));
+          console.log('  CNAME:', cname);
+          EOF
